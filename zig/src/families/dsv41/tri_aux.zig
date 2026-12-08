@@ -106,22 +106,6 @@ pub const DraftConfArgs = extern struct {
 };
 pub const draft_conf_block = 256;
 
-/// Fast HIP MoE router (aux.route_parts): replaces Triton _route_parts (kc > 0) and _route (kc == 0) for ne <= 512.
-pub const RoutePartsArgs = extern struct {
-    s: u64,
-    bias: u64,
-    pick: u64,
-    wts: u64,
-    scale: f32,
-    shared_id: i32,
-    ne: i32,
-    topk: i32,
-    slots: i32,
-    kc: i32,
-};
-pub const route_parts_block = 256;
-pub const route_parts_max_ne = 512;
-
 /// The kernels' compiled shapes (registry.json's specs) and limits.
 pub const attn_heads = 32;
 pub const attn_hd = 512;
@@ -208,7 +192,6 @@ pub const Aux = struct {
     gate: ?gpu.Function = null, // aux.gate_logits, ne a multiple of 64 (the router)
     gate32: ?gpu.Function = null, // aux.gate_logits, ne = 32 (the indexer's head weights)
     rope: ?gpu.Function = null,
-    route_parts: ?gpu.Function = null, // fast HIP MoE router (kc > 0 or kc == 0, ne <= 512)
     markov_race: ?gpu.Function = null, // the drafter's Markov step of a sampled pass (tri_markov.raceBest; no Triton form)
     markov_race_part: ?gpu.Function = null, // multi-CTA Markov pass 1 (sampled or greedy when draft_hip)
     markov_race_finish: ?gpu.Function = null, // multi-CTA Markov pass 2 (reduces pv/pi into send)

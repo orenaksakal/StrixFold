@@ -83,8 +83,7 @@
     {"id": "aux.compress2", "symbol": "tf_ds_aux_compress2", "block": [256, 1, 1], "numerics": "compress2_softmax"},
     {"id": "aux.rope", "symbol": "tf_ds_aux_rope", "block": [256, 1, 1], "numerics": "rope_complex_fma"},
     {"id": "aux.bf16_scale", "symbol": "tf_ds_aux_bf16_scale", "block": [256, 1, 1], "numerics": "exact"},
-    {"id": "aux.hc_mean4", "symbol": "tf_ds_aux_hc_mean4", "block": [256, 1, 1], "numerics": "mean4", "feature": "drafts"},
-    {"id": "aux.route_parts", "symbol": "tf_ds_aux_route_parts", "block": [256, 1, 1], "numerics": "router_noaux_tc"}
+    {"id": "aux.hc_mean4", "symbol": "tf_ds_aux_hc_mean4", "block": [256, 1, 1], "numerics": "mean4", "feature": "drafts"}
    ]
   },
   {
