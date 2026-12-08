@@ -92,6 +92,12 @@ pub const Kernels = struct {
     module: gpu.Module,
     rot_many: gpu.Function,
     glinear: [17][3][2]?gpu.Function = @splat(@splat(@splat(null))),
+    /// glinear with rot_many's prologue (exl3.hip's glinear_rot, the AMD kit only): null where the kit (or the CUDA
+    /// cubin) has none, and the rotation stays a launch of its own.
+    glinear_rot: [17][3][2]?gpu.Function = @splat(@splat(@splat(null))),
+    /// TF_DS_ROT_FOLD (hip_load.exl3Linear: on with the env unset, when the kit has the prologue kernels): glinear
+    /// writes each layer's rotated input rows itself. Off: rotMany, then glinear.
+    fold_rot: bool = false,
     /// The functions are the AMD kit's (hip_load.zig): unload leaves its modules alone.
     kit_owned: bool = false,
 
@@ -174,14 +180,34 @@ pub fn rotMany(k: *const Kernels, stream: gpu.Stream, calls: []const Call, m: us
     try gpu.launch.launch(k.rot_many, .{ .grid = .{ .x = @intCast((warps + 3) / 4) }, .block = .{ .x = 128 }, .pdl = pdl and gpu.features.pdl }, stream, &args);
 }
 
+/// True when this group's rotation folds into glinear (rot_many's launch gone): the kit has the prologue kernels
+/// (TF_DS_ROT_FOLD on), the window is a decode / verify one, and every call has input rows to rotate.
+pub fn folds(k: *const Kernels, calls: []const Call, m: usize) bool {
+    if (!k.fold_rot or m == 0 or m > 16) return false;
+    for (calls) |c| {
+        if (c.x == 0 or c.layer.suh == 0) return false;
+        if (k.glinear_rot[c.layer.k2][codebook_mul1][if (plan(c.layer.k, planN(c.layer)).wk == 8) 1 else 0] == null) return false;
+    }
+    return true;
+}
+
+/// rot_many then glinear (a group of calls): one launch when the rotation folds into glinear.
+pub fn group(k: *const Kernels, stream: gpu.Stream, calls: []const Call, m: usize, z: u64, pdl: bool, discard: bool) !void {
+    if (!folds(k, calls, m)) try rotMany(k, stream, calls, m, pdl);
+    try glinear(k, stream, calls, m, z, pdl, discard);
+}
+
 /// The glinear launches of a group (Exl3Group.rotated, with each call's folds): each (bits, codebook, warps) set in
-/// first-seen order, its split layers' partials in z (fp32, SK * M * N floats each, in order).
+/// first-seen order, its split layers' partials in z (fp32, SK * M * N floats each, in order). folds(): the calls'
+/// rotated rows are written by the kernels themselves and the caller skipped rotMany.
 pub fn glinear(k: *const Kernels, stream: gpu.Stream, calls: []const Call, m: usize, z: u64, pdl: bool, discard: bool) !void {
+    const fold = folds(k, calls, m);
     var done: [gmax]bool = @splat(false);
     for (calls, 0..) |first, i| {
         if (done[i]) continue;
         const pf = plan(first.layer.k, planN(first.layer));
         var a: GArgs = .{ .M = @intCast(m) };
+        var r: RArgs = .{ .M = @intCast(m) };
         var blocks: usize = 0;
         var zoff: u64 = 0;
         var any_z = false;
@@ -192,18 +218,19 @@ pub fn glinear(k: *const Kernels, stream: gpu.Stream, calls: []const Call, m: us
             const s = strides(c.layer);
             const n: usize = @intCast(a.n);
             a.l[n] = .{ .xh = c.xh, .ldx = @intCast(c.layer.k), .T = c.layer.words, .stride_k = s[0], .stride_nb = s[1], .svh = c.layer.svh, .y = c.y, .y_dtype = @intFromEnum(c.y_dtype), .ldy = c.ldy, .K = @intCast(c.layer.k), .N = @intCast(c.layer.n), .SK = @intCast(pj.sk), .counters = c.counters, .first = @intCast(blocks) };
-            if (c.rot) |r| {
-                a.l[n].rsuh = r.suh;
-                a.l[n].rxh = r.xh;
-                a.l[n].ldr = r.ldr;
-                a.l[n].roff = @intCast(r.off);
+            r.l[n] = .{ .x = c.x, .suh = c.layer.suh, .xh = c.xh, .ldx = c.ldx, .x_dtype = @intFromEnum(c.x_dtype), .K = @intCast(c.layer.k), .first = @intCast(blocks) };
+            if (c.rot) |ro| {
+                a.l[n].rsuh = ro.suh;
+                a.l[n].rxh = ro.xh;
+                a.l[n].ldr = ro.ldr;
+                a.l[n].roff = @intCast(ro.off);
             }
-            if (c.rope) |r| {
-                a.l[n].rcos = r.cos;
-                a.l[n].rsin = r.sin;
-                a.l[n].rpos = r.pos;
-                a.l[n].rhd = @intCast(r.hd);
-                a.l[n].rrd = @intCast(r.rd);
+            if (c.rope) |ro| {
+                a.l[n].rcos = ro.cos;
+                a.l[n].rsin = ro.sin;
+                a.l[n].rpos = ro.pos;
+                a.l[n].rhd = @intCast(ro.hd);
+                a.l[n].rrd = @intCast(ro.rd);
             }
             if (pj.sk > 1) {
                 a.l[n].Z = z + zoff * 4;
@@ -213,10 +240,16 @@ pub fn glinear(k: *const Kernels, stream: gpu.Stream, calls: []const Call, m: us
             blocks += (c.layer.n / 128) * pj.sk;
             a.n += 1;
         }
+        r.n = a.n;
         a.discard = @intFromBool(discard and any_z);
-        const f = k.glinear[first.layer.k2][codebook_mul1][if (pf.wk == 8) 1 else 0] orelse return error.MissingKernel;
+        const w8 = pf.wk == 8;
+        const f = if (fold)
+            (k.glinear_rot[first.layer.k2][codebook_mul1][if (w8) 1 else 0] orelse return error.MissingKernel)
+        else
+            (k.glinear[first.layer.k2][codebook_mul1][if (w8) 1 else 0] orelse return error.MissingKernel);
         var args: gpu.Args = .{};
         args.add(a);
+        if (fold) args.add(r);
         const smem: u32 = @intCast(pf.wk * @min(m, 8) * 128 * 4);
         try gpu.launch.launch(f, .{ .grid = .{ .x = @intCast(blocks) }, .block = .{ .x = pf.wk * 32 }, .shared = smem, .pdl = pdl and gpu.features.pdl }, stream, &args);
     }

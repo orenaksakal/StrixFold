@@ -394,3 +394,17 @@ Exact-output levers at 12-16 rows (today's bits): the MALL prefetch (L2_PREFETCH
 read from the MALL, est. ~1-1.5 ms a round; nothing in the expert kernel (bandwidth-bound on distinct experts); a
 single-part 16-row glinear path would spill (k-dec's first row-invariant version did), not estimated. Keep TF_HC_FUSE off
 for multi-agent (its verify-width fix, finish a row and the Sinkhorn in its own launch, is worth ~0.3-0.5 ms a round).
+
+### 10. Small-kernel fusions built (2026-12-08; section 7's set)
+- **rot_many into glinear (TF_DS_ROT_FOLD, default on when the kit has the kernels).** `exl3.glinear_rot` (exl3.hip:
+  `glinear_body<K2, WK, true>`, a twelfth specialization per K2) takes the group's `tf_ds_exl3_rargs` beside its
+  `gargs` and, before its k loop, runs rot_many_kernel's task over *its own* K split: one wave a (row, 128-wide block),
+  four values a lane, `rot128_in` with the layer's suh, `store4` of the fp16 row into the layer's xh (the same code,
+  the same rounding points, the same inputs, so the same bits; the block's only reader is itself, so the values it
+  reads back are the ones it wrote). `exl3_linear.group` then launches one kernel instead of rot_many + glinear, and
+  `folds()` keeps the old pair wherever the window is not a decode one (>16 rows), a call has no input rows
+  (groupedRotated), or the kit has no prologue kernels (the CUDA cubin). Saves 1 launch (and its ~1.95 us gap) a
+  layer group: 47 launches a drafts-off token per section 7. Cost: the rotation is redone by every column block of the
+  split (N / 128 times), ~0.1 us of issue and an L2-hot re-read a layer. Gate: `glue_test exl3_glinear_rot`, the qa
+  group's shapes (5,120 -> 1,280 / 512 at K2 10, SK 8 / WK 4; 512 at K2 8) at 1..16 rows, xh and y bit for bit the
+  rot_many + glinear chain's.

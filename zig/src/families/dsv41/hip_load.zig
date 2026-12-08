@@ -63,6 +63,7 @@ pub const params = struct {
     // exl3_linear.zig: one by-value struct each (RArgs 392 B, GArgs 1,424 B)
     pub const Exl3RotMany = extern struct { a: exl3_linear.RArgs };
     pub const Exl3GLinear = extern struct { a: exl3_linear.GArgs };
+    pub const Exl3GLinearRot = extern struct { a: exl3_linear.GArgs, r: exl3_linear.RArgs };
     // exl3_experts.zig (a/b: gate and up, or down twice)
     pub const GroupCount = extern struct { pick: u64, counts: u64, p: i32 };
     // dense.zig (p-par, dense.hip)
@@ -364,6 +365,33 @@ pub fn exl3Linear(kit: *const gpu.Kit) !exl3_linear.Kernels {
         const warps = try specValue(e, "warps", 8);
         if (warps != 4 and warps != 8) return error.KitManifest;
         k.glinear[try specValue(e, "k2", 16)][try specValue(e, "cb", 2)][if (warps == 8) 1 else 0] = try bindAt(kit, i, "exl3.glinear", params.Exl3GLinear);
+    };
+    for (kit.entries, 0..) |*e, i| if (std.mem.eql(u8, e.k.id, "exl3.glinear_rot")) {
+        const warps = try specValue(e, "warps", 8);
+        if (warps != 4 and warps != 8) return error.KitManifest;
+        k.glinear_rot[try specValue(e, "k2", 16)][try specValue(e, "cb", 2)][if (warps == 8) 1 else 0] = try bindAt(kit, i, "exl3.glinear_rot", params.Exl3GLinearRot);
+    };
+    // TF_DS_ROT_FOLD (unset: on when the kit has the prologue kernels): glinear writes the rotated input rows itself,
+    // rot_many's launch gone, the same bits (exl3.hip rot_in_prologue is rot_many_kernel's task)
+    k.fold_rot = blk: {
+        var any: bool = false;
+        for (k.glinear_rot) |a| {
+            for (a) |b| {
+                for (b) |f| {
+                    any = any or f != null;
+                }
+            }
+        }
+        if (!any) break :blk false;
+        const raw = std.c.getenv("TF_DS_ROT_FOLD") orelse break :blk true;
+        const s = std.mem.span(raw);
+        if (s.len == 0 or std.mem.eql(u8, s, "1")) break :blk true;
+        if (std.mem.eql(u8, s, "0")) {
+            std.log.info("dsv41: the glinear rot prologue disabled (TF_DS_ROT_FOLD=0)", .{});
+            break :blk false;
+        }
+        std.log.err("TF_DS_ROT_FOLD must be 0 or 1 (got '{s}')", .{s});
+        return error.BadSetting;
     };
     return k;
 }

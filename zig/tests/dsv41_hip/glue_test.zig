@@ -1194,6 +1194,100 @@ fn exl3Bindings(r: *Receipt, e: *const Env) !void {
     try r.expect(missing == 0, "exl3 specializations missing: {d}", .{missing});
 }
 
+/// The glinear rot prologue (exl3.hip's glinear_body FOLD, TF_DS_ROT_FOLD): a rotated layer group through the chain
+/// (rot_many, then glinear) and through the folded launch alone, at every decode / verify window width (1 to 16 rows).
+/// The rotated input rows xh and the outputs y must be bit for bit the chain's. The shapes are the qa group's
+/// (5,120 -> 1,280 and 5,120 -> 512 at K2 10, plan SK 8 / WK 4, and one at K2 8: two launches for three layers); real
+/// trellises, suh / svh and input rows are synthesized.
+fn exl3GlinearRot(r: *Receipt, e: *const Env) !void {
+    const X = dsv41.exl3_linear;
+    const weights = dsv41.weights;
+    const gpa = e.gpa;
+    var xk = try hip_load.exl3Linear(e.kit);
+    defer xk.unload();
+    try r.expect(xk.fold_rot and xk.glinear_rot[10][2][0] != null, "the kit has no exl3.glinear_rot (TF_DS_ROT_FOLD)", .{});
+    const shapes = [_]struct { k: u32, n: u32, k2: u32 }{
+        .{ .k = 5120, .n = 1280, .k2 = 10 },
+        .{ .k = 5120, .n = 512, .k2 = 10 },
+        .{ .k = 5120, .n = 512, .k2 = 8 },
+    };
+    const nl = shapes.len;
+    var bs: Bufs = .{ .gpa = gpa, .d = e.d };
+    defer bs.deinit();
+    var ls: [nl]weights.Linear = undefined;
+    for (shapes, 0..) |s, i| {
+        const words = @as(usize, s.k / 16) * (s.n / 16) * (4 * s.k2);
+        const raw = try gpa.alloc(u64, words);
+        defer gpa.free(raw);
+        for (raw, 0..) |*w, j| w.* = mix(@as(u64, i) << 56 ^ j);
+        const suh = try gpa.alloc(u16, s.k);
+        defer gpa.free(suh);
+        for (suh, 0..) |*v, j| v.* = randHalf(@as(u64, i) << 40 ^ j, 0.5);
+        const svh = try gpa.alloc(u16, s.n);
+        defer gpa.free(svh);
+        for (svh, 0..) |*v, j| v.* = if (mix(@as(u64, i) << 44 ^ j) & 1 == 0) 0x3C00 else 0xBC00;
+        ls[i] = .{ .words = try bs.host(raw), .suh = try bs.host(suh), .svh = try bs.host(svh), .k = s.k, .n = s.n, .k2 = s.k2 };
+    }
+    const rmax: usize = 16;
+    const xh = try gpa.alloc(u16, rmax * 5120);
+    defer gpa.free(xh);
+    for (xh, 0..) |*v, j| {
+        const f: f32 = (@as(f32, @floatFromInt(mix(0xA5 ^ (j << 8)) >> 40)) / @as(f32, 1 << 24)) * 4.0 - 2.0;
+        v.* = bf16Rne(@as(u32, @bitCast(f)));
+    }
+    const xd = try bs.host(xh);
+    var zmax: usize = 0;
+    for (ls) |l| zmax += X.zFloats(&[_]weights.Linear{l}, rmax);
+    const zd = try bs.filled(e.s, rmax * zmax * 4 + 16, 0);
+    // a layer's own buffers: rotated rows, output rows, counters
+    var xhd: [nl]gpu.DeviceBuffer = undefined;
+    var yd: [nl]gpu.DeviceBuffer = undefined;
+    var cd: [nl]gpu.DeviceBuffer = undefined;
+    for (shapes, 0..) |s, i| {
+        xhd[i] = try bs.filled(e.s, rmax * s.k * 2, 0);
+        yd[i] = try bs.filled(e.s, rmax * s.n * 2, 0);
+        cd[i] = try bs.filled(e.s, 8 * (s.n / 128) * 4, 0);
+    }
+    const mine = try gpa.alloc(u8, rmax * (5120 + 1280) * 2);
+    defer gpa.free(mine);
+    const ref = try gpa.alloc(u8, rmax * (5120 + 1280) * 2);
+    defer gpa.free(ref);
+    var compared: usize = 0;
+    var differ: usize = 0;
+    var calls: [nl]X.Call = undefined;
+    for ([_]usize{ 1, 2, 3, 4, 5, 6, 7, 8, 12, 16 }) |rows| {
+        for (shapes, 0..) |s, i| calls[i] = .{
+            .layer = ls[i], .x = xd, .ldx = s.k, .x_dtype = .bf16, .xh = xhd[i].ptr, .y = yd[i].ptr,
+            .ldy = s.n, .y_dtype = .bf16, .counters = cd[i].ptr,
+        };
+        xk.fold_rot = false;
+        try X.group(&xk, e.s, calls[0..nl], rows, zd.ptr, true, false);
+        for (shapes, 0..) |s, i| {
+            try download(e, xhd[i], 0, ref[0 .. rows * s.k * 2]);
+            try xhd[i].fill8(0, e.s.handle);
+            try download(e, yd[i], 0, ref[rows * s.k * 2 ..][0 .. rows * s.n * 2]);
+            try yd[i].fill8(0, e.s.handle);
+            try cd[i].fill8(0, e.s.handle);
+            xk.fold_rot = true;
+            try X.group(&xk, e.s, calls[0..nl], rows, zd.ptr, true, false);
+            xk.fold_rot = false;
+            try download(e, xhd[i], 0, mine[0 .. rows * s.k * 2]);
+            for (mine[0 .. rows * s.k * 2], ref[0 .. rows * s.k * 2]) |a, b| {
+                compared += 1;
+                if (a != b) differ += 1;
+            }
+            try download(e, yd[i], 0, mine[0 .. rows * s.n * 2]);
+            for (mine[0 .. rows * s.n * 2], ref[rows * s.k * 2 ..][0 .. rows * s.n * 2]) |a, b| {
+                compared += 1;
+                if (a != b) differ += 1;
+            }
+            try cd[i].fill8(0, e.s.handle);
+        }
+    }
+    try r.expect(differ == 0, "{d} of {d} bytes differ from the rot_many + glinear chain", .{ differ, compared });
+    r.note(", {d} bytes compared, {d} differ", .{ compared, differ });
+}
+
 /// exl3ExpertPaths' device buffers, freed together.
 const Bufs = struct {
     gpa: std.mem.Allocator,
@@ -1498,6 +1592,7 @@ pub fn main(init: std.process.Init) !u8 {
     try r.run("clock", clock, &env);
     try r.run("hipblas_fp64", hipblas, &env);
     try r.run("exl3_bindings", exl3Bindings, &env);
+    try r.run("exl3_glinear_rot", exl3GlinearRot, &env);
     try r.run("exl3_expert_paths", exl3ExpertPaths, &env);
     for (crosses.items) |spec| {
         const eq = std.mem.indexOfScalar(u8, spec, '=') orelse return error.BadCross; // --cross LABEL=DIR

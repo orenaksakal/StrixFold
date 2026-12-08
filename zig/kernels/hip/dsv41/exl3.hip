@@ -597,13 +597,35 @@ __device__ __forceinline__ void glinear_wide(const tf_ds_exl3_gargs& args, const
     if (threadIdx.x == 0) counters[nb] = 0;                     // every program of the block has arrived
 }
 
+// rot_many's task, folded into a glinear block (TF_DS_ROT_FOLD): this block's whole K split (the elements
+// split * K / SK .. + K / SK, the 128-wide blocks that cover them) of every row, rotated from the layer's input rows
+// into its xh rows by rot_many_kernel's own code (one task a wave: a row and a 128-wide block, four values a lane,
+// rot128_in with the layer's suh). The blocks of a layer read back only their own split, so every value they read was
+// written here from the same inputs with the same code as rot_many wrote it: the same bits. A 128-block that two
+// splits share is written by both with identical values.
+__device__ __forceinline__ void rot_in_prologue(const tf_ds_exl3_rlayer& R, int M, int split, int K, int SK) {
+    const int k0 = split * (K / SK), nk = K / SK;
+    const int nb0 = k0 >> 7, nb1 = (k0 + nk + 127) >> 7, nblk = nb1 - nb0;
+    const int w = threadIdx.x >> 5, nw = blockDim.x >> 5, lane = threadIdx.x & 31;
+    for (int t = w; t < M * nblk; t += nw) {
+        const int row = t / nblk, k = (nb0 + t % nblk) * 128 + 4 * lane;
+        float v[4], s[4];
+        load4(reinterpret_cast<const void*>(R.x), R.x_dtype, (size_t)row * R.ldx + k, v);
+        load4(reinterpret_cast<const void*>(R.suh), F16, k, s);
+        rot128_in(v, s, lane);
+        store4(reinterpret_cast<void*>(R.xh), F16, (size_t)row * R.K + k, v);
+    }
+}
+
 // glinear for a block of any layer of the group (linear_grouped.cu glinear_kernel): blocks first_i ..
 // first_i + N_i / 128 * SK_i - 1 are layer i's, block b of them the 128-column block b % (N_i / 128) of K split
 // b / (N_i / 128); wave w of the WK takes k tiles split * per_warp * WK + w * per_warp .. + per_warp - 1. Rows run in
 // passes of 16; the waves' sums are added in wave order (rows 0-7, then 8-15) and, with SK > 1, the splits' partials
 // (Z [SK, M, N]) in split order by the block that completes the (pass, column block), which leaves its counter zero.
-template <int K2, int WK>
-__device__ __forceinline__ void glinear_body(const tf_ds_exl3_gargs& args) {
+// FOLD: `r` carries each layer's input rows, its suh and its xh rows, and the block rotates its split into xh first
+// (rot_many's launch gone; the layers' xh rows are then exactly what it would have written).
+template <int K2, int WK, bool FOLD>
+__device__ __forceinline__ void glinear_body(const tf_ds_exl3_gargs& args, const tf_ds_exl3_rargs* r) {
     constexpr int TW = 4 * K2;
     extern __shared__ __attribute__((aligned(16))) float red[];   // WK * min(M, 8) * 128 floats (the launcher's)
     __shared__ __attribute__((aligned(16))) uint32_t stage[WK][8 * TW];
@@ -626,6 +648,14 @@ __device__ __forceinline__ void glinear_body(const tf_ds_exl3_gargs& args) {
     const int kt0 = split * (per_warp * WK) + wave * per_warp;
     const uint32_t* tiles = reinterpret_cast<const uint32_t*>(L.T) + nb * L.stride_nb;
     const int col0 = nb * 128;
+    if (FOLD) {
+        const tf_ds_exl3_rlayer& R = r->l[li];
+        if (R.x) {
+            rot_in_prologue(R, M, split, K, SK);
+            __threadfence_block();                              // this workgroup's own writes, read by its other waves
+            __syncthreads();
+        }
+    }
 #if !defined(EXL3_WIDE) || EXL3_WIDE
     if (M >= EXL3_WIDE_MIN) {
         glinear_wide<K2, WK>(args, L, red, stage[wave], &last_sh);
@@ -735,7 +765,12 @@ extern "C" __global__ void __launch_bounds__(128) tf_ds_exl3_rot_many(tf_ds_exl3
 
 #define TF_DS_EXL3_GLINEAR(K2_, WK_)                                                                                    \
     extern "C" __global__ void __launch_bounds__(WK_ * 32) tf_ds_exl3_glinear_k##K2_##_w##WK_(tf_ds_exl3_gargs args) { \
-        glinear_body<K2_, WK_>(args);                                                                                   \
+        glinear_body<K2_, WK_, false>(args, nullptr);                                                                    \
+    }
+#define TF_DS_EXL3_GLINEAR_ROT(K2_, WK_)                                                                                \
+    extern "C" __global__ void __launch_bounds__(WK_ * 32) tf_ds_exl3_glinear_rot_k##K2_##_w##WK_(                     \
+        tf_ds_exl3_gargs args, tf_ds_exl3_rargs r) {                                                                    \
+        glinear_body<K2_, WK_, true>(args, &r);                                                                          \
     }
 TF_DS_EXL3_GLINEAR(4, 4)
 TF_DS_EXL3_GLINEAR(4, 8)
@@ -749,7 +784,20 @@ TF_DS_EXL3_GLINEAR(12, 4)
 TF_DS_EXL3_GLINEAR(12, 8)
 TF_DS_EXL3_GLINEAR(16, 4)
 TF_DS_EXL3_GLINEAR(16, 8)
+TF_DS_EXL3_GLINEAR_ROT(4, 4)
+TF_DS_EXL3_GLINEAR_ROT(4, 8)
+TF_DS_EXL3_GLINEAR_ROT(6, 4)
+TF_DS_EXL3_GLINEAR_ROT(6, 8)
+TF_DS_EXL3_GLINEAR_ROT(8, 4)
+TF_DS_EXL3_GLINEAR_ROT(8, 8)
+TF_DS_EXL3_GLINEAR_ROT(10, 4)
+TF_DS_EXL3_GLINEAR_ROT(10, 8)
+TF_DS_EXL3_GLINEAR_ROT(12, 4)
+TF_DS_EXL3_GLINEAR_ROT(12, 8)
+TF_DS_EXL3_GLINEAR_ROT(16, 4)
+TF_DS_EXL3_GLINEAR_ROT(16, 8)
 #undef TF_DS_EXL3_GLINEAR
+#undef TF_DS_EXL3_GLINEAR_ROT
 
 // The prompt path's input rotation (linear.cu rot_in_kernel): xh [M, K] fp16 (contiguous) from x's rows (row stride
 // ldx elements): a wave a 128-column block, four blocks a program, a row a grid row.
