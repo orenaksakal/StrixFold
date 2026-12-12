@@ -9,6 +9,9 @@ const Tri = tri.Tri;
 const u = tri.u;
 const p = aot.ptr;
 
+/// A test-only override (the aux audit): launch the Triton sparse attention with the prefetch variant.
+pub var force_wpf = false;
+
 /// kernels.DECODE_ROWS (TF_DS_DECODE_ROWS unset in the served build): calls of up to this many rows split the keys.
 pub const decode_rows = 16;
 /// kernels.ATTN_SPLITS: the key splits of a decode / verify window's rows.
