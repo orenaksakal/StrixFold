@@ -611,6 +611,22 @@ fn mergeIso(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator,
     defer a.free(ref_fh);
     const mer_fh = try a.alloc(u16, hcd);
     defer a.free(mer_fh);
+    const ref_mo = try a.alloc(f32, d);
+    defer a.free(ref_mo);
+    const mer_mo = try a.alloc(f32, d);
+    defer a.free(mer_mo);
+    const ref_pk = try a.alloc(i32, e.slots());
+    defer a.free(ref_pk);
+    const mer_pk = try a.alloc(i32, e.slots());
+    defer a.free(mer_pk);
+    const ref_wt = try a.alloc(f32, e.slots());
+    defer a.free(ref_wt);
+    const mer_wt = try a.alloc(f32, e.slots());
+    defer a.free(mer_wt);
+    const ref_mg = try a.alloc(f32, @as(usize, e.world) * d);
+    defer a.free(ref_mg);
+    const mer_mg = try a.alloc(f32, @as(usize, e.world) * d);
+    defer a.free(mer_mg);
     // reference A: begin (flag off path) then one attnMixes at layer 0
     dsv41.prompt.prompt_batch = false;
     dsv41.prompt.zero_part = true;
@@ -643,6 +659,15 @@ fn mergeIso(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator,
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_fs), m.ch.post + (n - 1) * hc * 4);
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_fo), m.ch.comb + (n - 1) * hc * hc * 4);
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_fh), m.ch.h + (n - 1) * hcd * 2);
+    const sl = e.slots();
+    try dsv41.prompt.moe(e, &m.ch, 0);
+    try m.stream.synchronize();
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_mo), m.ch.moeOut(e) + (n - 1) * d * 4);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_pk), m.ch.pick + (n - 1) * sl * 4);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_wt), m.ch.wts + (n - 1) * sl * 4);
+    try dsv41.prompt.gather(e, &m.ch, m.ch.moeOut(e), m.ch.gm, .at(.prompt_moe, 0));
+    try m.stream.synchronize();
+    for (0..e.world) |q| try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_mg[q * d ..][0..d]), m.ch.gm + (q * n + n - 1) * d * 4);
     // merged A/B: same A row, one attnMixes at layer 0
     dsv41.prompt.prompt_batch = true;
     try m.fillBegin(0, 0);
@@ -680,6 +705,18 @@ fn mergeIso(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator,
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_fs), m.ch.post + (n - 1) * hc * 4);
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_fo), m.ch.comb + (n - 1) * hc * hc * 4);
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_fh), m.ch.h + (n - 1) * hcd * 2);
+    var vm = m.ch;
+    vm.n = n;
+    vm.start = 0;
+    vm.gm = m.ch.hc_g;
+    try dsv41.prompt.moe(e, &vm, 0);
+    try m.stream.synchronize();
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_mo), m.ch.hc_g + (rk * n + n - 1) * d * 4);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_pk), m.ch.pick + (n - 1) * sl * 4);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_wt), m.ch.wts + (n - 1) * sl * 4);
+    try dsv41.prompt.gather(e, &vm, vm.moeOut(e), m.ch.hc_g, .at(.prompt_moe, 0));
+    try m.stream.synchronize();
+    for (0..e.world) |q| try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_mg[q * d ..][0..d]), m.ch.hc_g + (q * n + n - 1) * d * 4);
     var in_h: f32 = 0;
     for (ref_h, mer_h) |x, y| in_h = @max(in_h, @abs(bf16f(x) - bf16f(y)));
     var in_p: f32 = 0;
@@ -708,8 +745,16 @@ fn mergeIso(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator,
     for (ref_fo, mer_fo) |x, y| ffn_o = @max(ffn_o, @abs(x - y));
     var ffn_h: f32 = 0;
     for (ref_fh, mer_fh) |x, y| ffn_h = @max(ffn_h, @abs(bf16f(x) - bf16f(y)));
-    const exact = ref_id[0] == mer_id[0] and in_h == 0 and in_p == 0 and in_pt == 0 and out_x == 0 and out_q == 0 and out_s == 0 and out_o == 0 and attn_p == 0 and attn_g == 0 and ffn_x == 0 and ffn_q == 0 and ffn_s == 0 and ffn_o == 0 and ffn_h == 0;
-    try w.print("{{\"rank\": {d}, \"merge_iso\": {{\"len\": {d}, \"ref_id\": {d}, \"mer_id\": {d}, \"in_h\": {d:.9}, \"in_pre\": {d:.9}, \"in_part\": {d:.9}, \"out_x\": {d:.9}, \"out_prea\": {d:.9}, \"out_post\": {d:.9}, \"out_comb\": {d:.9}, \"attn_part\": {d:.9}, \"attn_gather\": {d:.9}, \"ffn_x\": {d:.9}, \"ffn_pre\": {d:.9}, \"ffn_post\": {d:.9}, \"ffn_comb\": {d:.9}, \"ffn_h\": {d:.9}, \"exact\": {}}}}}\n", .{ rank, len, ref_id[0], mer_id[0], in_h, in_p, in_pt, out_x, out_q, out_s, out_o, attn_p, attn_g, ffn_x, ffn_q, ffn_s, ffn_o, ffn_h, exact });
+    var moe_o: f32 = 0;
+    for (ref_mo, mer_mo) |x, y| moe_o = @max(moe_o, @abs(x - y));
+    var moe_p: f32 = 0;
+    for (ref_pk, mer_pk) |x, y| moe_p = @max(moe_p, @abs(x - y));
+    var moe_w: f32 = 0;
+    for (ref_wt, mer_wt) |x, y| moe_w = @max(moe_w, @abs(x - y));
+    var moe_g: f32 = 0;
+    for (ref_mg, mer_mg) |x, y| moe_g = @max(moe_g, @abs(x - y));
+    const exact = ref_id[0] == mer_id[0] and in_h == 0 and in_p == 0 and in_pt == 0 and out_x == 0 and out_q == 0 and out_s == 0 and out_o == 0 and attn_p == 0 and attn_g == 0 and ffn_x == 0 and ffn_q == 0 and ffn_s == 0 and ffn_o == 0 and ffn_h == 0 and moe_o == 0 and moe_p == 0 and moe_w == 0 and moe_g == 0;
+    try w.print("{{\"rank\": {d}, \"merge_iso\": {{\"len\": {d}, \"ref_id\": {d}, \"mer_id\": {d}, \"in_h\": {d:.9}, \"in_pre\": {d:.9}, \"in_part\": {d:.9}, \"out_x\": {d:.9}, \"out_prea\": {d:.9}, \"out_post\": {d:.9}, \"out_comb\": {d:.9}, \"attn_part\": {d:.9}, \"attn_gather\": {d:.9}, \"ffn_x\": {d:.9}, \"ffn_pre\": {d:.9}, \"ffn_post\": {d:.9}, \"ffn_comb\": {d:.9}, \"ffn_h\": {d:.9}, \"moe_out\": {d:.9}, \"moe_pick\": {d:.9}, \"moe_wts\": {d:.9}, \"moe_gather\": {d:.9}, \"exact\": {}}}}}\n", .{ rank, len, ref_id[0], mer_id[0], in_h, in_p, in_pt, out_x, out_q, out_s, out_o, attn_p, attn_g, ffn_x, ffn_q, ffn_s, ffn_o, ffn_h, moe_o, moe_p, moe_w, moe_g, exact });
     try w.flush();
     return if (exact) 0 else 1;
 }
