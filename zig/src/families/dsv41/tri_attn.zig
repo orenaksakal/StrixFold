@@ -101,7 +101,6 @@ pub fn sparseAttn(t: Tri, a: Attn) !void {
     const pp: Parts = if (final) .{ .pm = a.out, .pl = a.out, .po = a.out } else a.parts;
     const pt: []const u8 = if (final) "*bf16" else "*fp32";
     const based = a.wbase != null;
-    if (based and !a.ring) return error.BasesNeedRing;
     const rbase = a.wbase orelse a.pos;
     const cbase = if (based) a.cbase orelse a.wbase.? else a.pos;
     // switch "attn_pf" (on in the served build): a split's window keys into L2 before its PDL wait

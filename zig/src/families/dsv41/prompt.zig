@@ -283,6 +283,16 @@ pub const RowMap = struct {
         std.mem.copyForwards(i64, self.base[0..m], self.base[first..][0..m]);
         self.n = m;
     }
+
+    /// The sequence segment starting at row `row`: its rows run while `seq` and `base` stay the same (one sequence's
+    /// rows in a batched chunk).
+    pub const Seg = struct { row: usize, n: usize, seq: i32, slot: i32, base: i64, pos: i64 };
+    pub fn segAt(self: *const RowMap, row: usize) Seg {
+        std.debug.assert(row < self.n);
+        var n: usize = 1;
+        while (row + n < self.n and self.seq[row + n] == self.seq[row] and self.base[row + n] == self.base[row]) n += 1;
+        return .{ .row = row, .n = n, .seq = self.seq[row], .slot = self.slot[row], .base = self.base[row], .pos = self.pos[row] };
+    }
 };
 
 /// The attention's per-row bases (round.setGlue's vectors) for rows [at, at + wb.len): wbase = slot * ring rows,
@@ -316,6 +326,34 @@ test "RowMap: one sequence and two appended sequences" {
     try std.testing.expectError(error.RowMapTooLong, rows.append(3, 30, 0, 0, 0, 2));
 }
 
+/// The compact window sources of a batched chunk's segments: every row of a segment reads a wsrc region starting at
+/// `base[row]`, holding positions [lo, start + n). The segments share the chunk start (lockstep chunks). Returns the
+/// wsrc rows used (wsrc holds four streams).
+pub fn wsrcBases(rows: *const RowMap, start: usize, lo: usize, base: []i64) !usize {
+    if (base.len < rows.n or lo > start) return error.BadRows;
+    var off: usize = 0;
+    var i: usize = 0;
+    while (i < rows.n) {
+        const s = rows.segAt(i);
+        if (s.pos != @as(i64, @intCast(start))) return error.SegmentsNotLockstep;
+        for (0..s.n) |j| base[i + j] = @intCast(off);
+        off += (start - lo) + s.n;
+        i += s.n;
+    }
+    return off;
+}
+
+test "wsrcBases: two lockstep segments pack their windows in order" {
+    var rows = try RowMap.init(std.testing.allocator, 4);
+    defer rows.deinit(std.testing.allocator);
+    try rows.singleAt(10, 0, 0, 2);
+    try rows.append(1, 10, 1, 1, 4096, 2);
+    var b: [4]i64 = undefined;
+    const total = try wsrcBases(&rows, 10, 5, &b);
+    try std.testing.expectEqual(@as(usize, 14), total);
+    try std.testing.expectEqualSlices(i64, &.{ 0, 0, 7, 7 }, &b);
+}
+
 test "rowBases: two sequences' slots, extents and ring positions" {
     var rows = try RowMap.init(std.testing.allocator, 4);
     defer rows.deinit(std.testing.allocator);
@@ -334,6 +372,10 @@ test "rowBases: two sequences' slots, extents and ring positions" {
     try std.testing.expectEqual(@as(i64, 2048), c2[2]);
     try std.testing.expectEqual(@as(i64, 256 + 10), rs[2]);
     try std.testing.expectEqual(@as(i64, 256 + 11), rs[3]);
+    const s0 = rows.segAt(0);
+    try std.testing.expectEqual(RowMap.Seg{ .row = 0, .n = 2, .seq = 0, .slot = 0, .base = 0, .pos = 4 }, s0);
+    const s1 = rows.segAt(2);
+    try std.testing.expectEqual(RowMap.Seg{ .row = 2, .n = 2, .seq = 1, .slot = 2, .base = 4096, .pos = 10 }, s1);
 }
 
 /// TF_DS_PROMPT_BATCH=1: a prompt pass may carry rows from more than one sequence (default off: one sequence).
@@ -375,6 +417,7 @@ pub const Chunk = struct {
     wsrc: u64, // bf16 [window - 1 + cap, head_dim]
     wlo: u64, // int64 [1]
     wbase: u64 = 0, // int64 [cap]: a batched row's ring base, slot * ring rows (TF_DS_PROMPT_BATCH)
+    wsbase: u64 = 0, // int64 [cap]: its compact window source's first row in wsrc (the gather path)
     cb1: u64 = 0, // int64 [cap]: its compressed base, ratio 1 (the extent base)
     cb2: u64 = 0, // int64 [cap]: its compressed base, ratio 2 (base / 2)
     o: u64, // bf16 [cap, heads, head_dim]
@@ -537,9 +580,11 @@ pub const Chunk = struct {
         ch.y = if (scratch) |o| o.y else try a.take(cap * hd * 2);
         ch.qr = if (scratch) |o| o.qr else try a.take(cap * l0.wq_a.n * 2);
         ch.q = if (scratch) |o| o.q else try a.take(cap * hl * hd * 2);
-        ch.wsrc = if (scratch) |o| o.wsrc else try a.take((c.window - 1 + cap) * hd * 2);
+        // wsrc holds one compact window a stream (window - 1 + its rows); a batched chunk at most four streams
+        ch.wsrc = if (scratch) |o| o.wsrc else try a.take((4 * (c.window - 1) + cap) * hd * 2);
         ch.wlo = if (scratch) |o| o.wlo else try a.take(8);
         ch.wbase = if (scratch) |o| o.wbase else try a.take(cap * 8);
+        ch.wsbase = if (scratch) |o| o.wsbase else try a.take(cap * 8);
         ch.cb1 = if (scratch) |o| o.cb1 else try a.take(cap * 8);
         ch.cb2 = if (scratch) |o| o.cb2 else try a.take(cap * 8);
         ch.o = if (scratch) |o| o.o else try a.take(cap * hl * hd * 2);
@@ -1156,9 +1201,11 @@ pub fn attention(e: *const Engine, ch: *Chunk, cs: *const Caches, sh: *Shared, l
     try tri_basic.rmsnorm(e.t, ch.qa, lay.wq_a.n, lay.q_norm, ch.qr, lay.wq_a.n, c.eps, n, lay.wq_a.n);
     try mm(e, ch, lay.wq_b, ch.qr, lay.wq_a.n, ch.q, .bf16, hl * hd);
     try tri_norm.ropeHeads(e.t, ch.q, rope.cos, rope.sin, ch.pos, rd, false, n, hl, hd);
-    // the window keys: the ring's last window - 1 positions before start, then this chunk's rows
+    // the window keys: the ring's last window - 1 positions before start, then this chunk's rows. A batched chunk the
+    // ring cannot carry packs one compact window a segment in wsrc, each row reading its own region (wsbase).
     const lo = @max(floor, start -| (c.window - 1));
-    const wsrc_rows = if (based or ring_mode) ring_rows else start - lo + n;
+    const seg_wsrc = rows_based and !based;
+    var wsrc_rows: usize = if (based or ring_mode) ring_rows else start - lo + n;
     if (based) {
         // each row's key into its stream's ring slot (slot * ring rows + pos % ring rows), rotated at its own position;
         // the attention reads the ring by wbase below
@@ -1169,20 +1216,42 @@ pub fn attention(e: *const Engine, ch: *Chunk, cs: *const Caches, sh: *Shared, l
         for (0..n) |j| slots[j] = @intCast((start + j) % ring_rows);
         try upload(e, ch.rslot, &slots, n * 8);
         try tri_norm.kvNormRope(e.t, ch.y, lay.kv_norm, rope.cos, rope.sin, ch.pos, ring, ring_rows, ch.rslot, c.eps, true, rd, ch.wsrc, n, hd);
-    } else if (start > lo) {
-        // wsrc[:start - lo] = ring[arange(lo, start) % R]
-        var ridx: [256]i64 = undefined;
-        if (start - lo > ridx.len) return error.WindowTooLong;
-        for (0..start - lo) |j| ridx[j] = @intCast((lo + j) % ring_rows);
-        try upload(e, ch.ring_idx, &ridx, (start - lo) * 8);
-        try fill(e, ch.invalid, 0, 4);
-        try e.ops.gatherRows(e.s, ring, ring_rows, ch.ring_idx, ch.wsrc, hd * 2, start - lo, ch.invalid);
+    } else {
+        if (seg_wsrc) {
+            var wsb: [4096]i64 = undefined;
+            if (n > wsb.len) return error.ChunkTooLong;
+            wsrc_rows = wsrcBases(&ch.rows, start, lo, wsb[0..n]) catch return notPorted(@src());
+            if (wsrc_rows > 4 * (c.window - 1) + ch.cap) return error.ChunkTooLong;
+            try upload(e, ch.wsbase, &wsb, n * 8);
+        }
+        if (start > lo) {
+            // wsrc[:start - lo] = ring[arange(lo, start) % R]
+            var ridx: [256]i64 = undefined;
+            if (start - lo > ridx.len) return error.WindowTooLong;
+            for (0..start - lo) |j| ridx[j] = @intCast((lo + j) % ring_rows);
+            try upload(e, ch.ring_idx, &ridx, (start - lo) * 8);
+            try fill(e, ch.invalid, 0, 4);
+        }
+        if (seg_wsrc) {
+            var r0: usize = 0;
+            var off: usize = 0;
+            while (r0 < n) {
+                const s = ch.rows.segAt(r0);
+                const ring_s = ring + @as(usize, @intCast(s.slot)) * e.ringBytes();
+                if (start > lo) try e.ops.gatherRows(e.s, ring_s, ring_rows, ch.ring_idx, ch.wsrc + off * hd * 2, hd * 2, start - lo, ch.invalid);
+                // slots -1: the keys go to wsrc only; the ring is written after the attention
+                try tri_norm.kvNormRope(e.t, ch.y + r0 * hd * 2, lay.kv_norm, rope.cos, rope.sin, ch.pos + r0 * 8, ring_s, ring_rows, ch.neg + r0 * 8, c.eps, true, rd, ch.wsrc + (off + start - lo) * hd * 2, s.n, hd);
+                off += (start - lo) + s.n;
+                r0 += s.n;
+            }
+        } else {
+            if (start > lo) try e.ops.gatherRows(e.s, ring, ring_rows, ch.ring_idx, ch.wsrc, hd * 2, start - lo, ch.invalid);
+            // slots -1: the keys go to wsrc only; the ring is written after the attention
+            try tri_norm.kvNormRope(e.t, ch.y, lay.kv_norm, rope.cos, rope.sin, ch.pos, ring, ring_rows, ch.neg, c.eps, true, rd, ch.wsrc + (start - lo) * hd * 2, n, hd);
+        }
     }
-    var lo64: i64 = if (based) @intCast(lo) else if (ring_mode) 0 else @intCast(lo);
+    var lo64: i64 = if (ring_mode) 0 else @intCast(lo);
     try upload(e, ch.wlo, &lo64, 8);
-    const kv = ch.wsrc + (start - lo) * hd * 2;
-    // slots -1: the keys go to wsrc only (ring_mode is off); the ring is written after the attention
-    if (!based and !ring_mode) try tri_norm.kvNormRope(e.t, ch.y, lay.kv_norm, rope.cos, rope.sin, ch.pos, ring, ring_rows, ch.neg, c.eps, true, rd, kv, n, hd);
     var comp: tri_attn.Comp = .none;
     var n_idx: usize = 0;
     var padded = false;
@@ -1204,16 +1273,10 @@ pub fn attention(e: *const Engine, ch: *Chunk, cs: *const Caches, sh: *Shared, l
             }
         } else for (0..n) |i| vis_host[i] = @intCast((start + i + 1) / r);
         try upload(e, ch.vis, &vis_host, n * 8);
-        // a batched chunk the ring cannot carry: its one sequence's view of the pool caches for the indexer and comp
-        // pointers (kvSourceUpdate above read the pool with the rows' bases)
-        var view: Caches = undefined;
-        const csi: *const Caches = if (rows_based and !based) blk: {
-            view = try cs.view(e, @intCast(ch.rows.slot[0]), @intCast(ch.rows.base[0]));
-            break :blk &view;
-        } else cs;
-        if (lay.idx_wq_b) |wqb| try indexer(e, ch, csi, sh, li, wqb, src, n_comp_end, rope, based);
+        // a batched chunk reads the pool itself: the indexer offsets each segment's key plane by its compressed base
+        if (lay.idx_wq_b) |wqb| try indexer(e, ch, cs, sh, li, wqb, src, n_comp_end, rope, rows_based);
         const kk = sh.kk orelse return error.NoIndexerSelection;
-        comp = .{ .fp4 = .{ .codes = csi.comp_codes[src], .scales = csi.comp_scales[src] } };
+        comp = .{ .fp4 = .{ .codes = cs.comp_codes[src], .scales = cs.comp_scales[src] } };
         n_idx = kk;
         if (kk % 16 != 0 and (n > tri.decode_rows or one_split)) {
             // sparse_attn: a prompt chunk's pick list padded with -1 to whole 16-column tiles (F.pad), read from there
@@ -1234,8 +1297,8 @@ pub fn attention(e: *const Engine, ch: *Chunk, cs: *const Caches, sh: *Shared, l
         .wsrc_rows = wsrc_rows,
         .wlo = ch.wlo,
         .ring = based or ring_mode,
-        .wbase = if (based) ch.wbase else null,
-        .cbase = if (based and lay.ratio != 0) (if (lay.ratio == 1) ch.cb1 else ch.cb2) else null,
+        .wbase = if (rows_based) (if (based) ch.wbase else ch.wsbase) else null,
+        .cbase = if (rows_based and lay.ratio != 0) (if (lay.ratio == 1) ch.cb1 else ch.cb2) else null,
         .parts = .{ .pm = ch.pm_, .pl = ch.pl_, .po = ch.po_ },
         .comp = comp,
         .idx = if (n_idx > 0) (if (padded) ch.cidxp else ch.cidx) else 0,
@@ -1246,13 +1309,32 @@ pub fn attention(e: *const Engine, ch: *Chunk, cs: *const Caches, sh: *Shared, l
         .one_split = one_split,
     });
     try tri_norm.ropeHeads(e.t, ch.o, rope.cos, rope.sin, ch.pos, rd, true, n, hl, hd);
-    // ring[pos[-keep:] % R] = kv[-keep:] (ring mode and a batched chunk wrote them before the attention)
-    const keep: usize = if (based or ring_mode) 0 else @min(n, ring_rows);
-    if (keep > 0) {
-        var idx: [256]i64 = undefined;
-        for (0..keep) |j| idx[j] = @intCast((start + n - keep + j) % ring_rows);
-        try upload(e, ch.ring_idx, &idx, keep * 8);
-        try e.ops.scatterRows(e.s, kv + (n - keep) * hd * 2, hd * 2, ch.ring_idx, ring, hd * 2, hd * 2, keep);
+    // ring[slot * R + pos % R] = the rows' keys (ring mode and a batched ring wrote them before the attention)
+    if (seg_wsrc) {
+        var r0: usize = 0;
+        var off: usize = 0;
+        while (r0 < n) {
+            const s = ch.rows.segAt(r0);
+            const keep = @min(s.n, ring_rows);
+            if (keep > 0) {
+                var idx: [256]i64 = undefined;
+                const slot: usize = @intCast(s.slot);
+                const ring_s = ring + slot * e.ringBytes();
+                for (0..keep) |j| idx[j] = @intCast(slot * ring_rows + (start + s.n - keep + j) % ring_rows);
+                try upload(e, ch.ring_idx, &idx, keep * 8);
+                try e.ops.scatterRows(e.s, ch.wsrc + (off + start - lo + s.n - keep) * hd * 2, hd * 2, ch.ring_idx, ring_s, hd * 2, hd * 2, keep);
+            }
+            off += (start - lo) + s.n;
+            r0 += s.n;
+        }
+    } else {
+        const keep: usize = if (based or ring_mode) 0 else @min(n, ring_rows);
+        if (keep > 0) {
+            var idx: [256]i64 = undefined;
+            for (0..keep) |j| idx[j] = @intCast((start + n - keep + j) % ring_rows);
+            try upload(e, ch.ring_idx, &idx, keep * 8);
+            try e.ops.scatterRows(e.s, ch.wsrc + (start - lo + n - keep) * hd * 2, hd * 2, ch.ring_idx, ring, hd * 2, hd * 2, keep);
+        }
     }
     // wo_a: each group's column block of o read in place, written into its column block of u; then wo_b to fp32
     const groups = lay.groups;
@@ -1402,22 +1484,16 @@ fn indexer(e: *const Engine, ch: *Chunk, cs: *const Caches, sh: *Shared, li: usi
     try e.exact.bf16Scale(e.s, ch.wl, ch.iw, n * ih, exact.indexScale(id, ih));
     const kk = @min(c.index_topk, n_comp_end);
     // rows in blocks so the [rows, n_comp] keys stay bounded at long contexts
-    const rb = @max(16, @min(n, (@as(usize, 1) << 26) / (4 * @max(n_comp_end, 1))));
-    if (rb * n_comp_end > key_elems) return error.ChunkTooLong;
+    const rb_cap = @max(16, @min(n, (@as(usize, 1) << 26) / (4 * @max(n_comp_end, 1))));
+    if (rb_cap * n_comp_end > key_elems) return error.ChunkTooLong;
     const keyed = li != c.candidate_source and !(c.candidate_source < li) and kk & (kk - 1) == 0;
-    // a batched chunk reads the pool's caches (not a view): its keys start at its stream's compressed base. One
-    // sequence a chunk here; a chunk of several sequences (a merged pass) needs per-segment selection and strides.
+    // a batched chunk reads the pool's caches (not a view): each sequence segment's keys start at its stream's
+    // compressed base, and its rows select into the same uniform cidx stride. Equal-length segments only (the merged
+    // chunks of two prompts run in lockstep); a shorter segment would need its own kk.
     const based = batchChunk(ch);
-    if (based) for (0..n) |i| {
-        if (ch.rows.seq[i] != ch.rows.seq[0] or ch.rows.base[i] != ch.rows.base[0]) return notPorted(@src());
-    };
-    const at: usize = if (pool) @intCast(@divTrunc(ch.rows.base[0], @as(i64, @intCast(lay.ratio)))) else 0;
-    const k: tri_index.IndexK = .{ .fp4 = .{
-        .codes = cs.idx_codes[src] + at * (c.index_head_dim / 2),
-        .scales = cs.idx_scales[src] + at * (c.index_head_dim / 32),
-    } };
+    const k0: tri_index.IndexK = .{ .fp4 = .{ .codes = cs.idx_codes[src], .scales = cs.idx_scales[src] } };
     const torch_topk: tri_index.TopK = .{ .top = ch.ktop, .ctx = @ptrCast(@constCast(e)), .run = torchTopk };
-    if (keyed and tri_index.prunes(n_comp_end, kk) and (rb > pruned_rows or ch.pbufs.cand == 0)) return error.ChunkTooLong;
+    if (keyed and tri_index.prunes(n_comp_end, kk) and (rb_cap > pruned_rows or ch.pbufs.cand == 0)) return error.ChunkTooLong;
     // the candidate source and the layers after it: fp32 scores, the pool (_candidates at the source, apply_candidates
     // after it), topk_indices and -1 past vis. While every block of the scores fits in the pool (cand_blocks of them)
     // the pool keeps each block with a finite score (the newest pinned: it holds the row's last visible key) and
@@ -1429,34 +1505,60 @@ fn indexer(e: *const Engine, ch: *Chunk, cs: *const Caches, sh: *Shared, li: usi
     const pooled = !keyed and nbk > c.candidate_blocks;
     if (pooled and (ch.pool == 0 or nbk > ch.pool_ms)) return error.ChunkTooLong;
     const pk = @min(c.candidate_blocks, nbk);
-    var r0: usize = 0;
-    while (r0 < n) : (r0 += rb) {
-        // the block's rows: iq[r0:r1] and wts[r0:r1] as views (their offsets the served pointers'), vis[r0:r1] at a
-        // 16-byte-aligned address (visBlock), its selection into cidx[r0:r1]
-        const m = @min(n, r0 + rb) - r0;
-        const q = ch.iq4 + r0 * ih * id * 2;
-        const wb = ch.iw + r0 * ih * 2;
-        const vr = try visBlock(e, ch, r0, m);
-        const out = ch.cidx + r0 * kk * 8;
-        if (keyed) {
-            try tri_index.indexScore(e.t, q, k, wb, vr, n_comp_end, ch.keys, null, true, ch.tmax, false, m, ih, id);
-            try tri_index.topkSelectPruned(e.t, ch.keys, n_comp_end, ch.tmax, kk, vr, out, ch.pbufs, torch_topk, m, n_comp_end);
-        } else {
-            try tri_index.indexScore(e.t, q, k, wb, vr, n_comp_end, ch.score, null, false, null, false, m, ih, id);
-            const mrows = ch.pool + r0 * ch.pool_ms;
-            if (pooled and li == c.candidate_source) {
-                try e.ops.blockMax(e.s, ch.score, n_comp_end, n_comp_end, cb, vr, ch.bmax, nbk, m);
-                try e.ops.topkIndices(e.s, ch.bmax, nbk, m, nbk, pk, ch.every, ch.pidx);
-                try e.ops.poolPick(e.s, ch.bmax, nbk, nbk, ch.pidx, pk, mrows, ch.pool_ms, 0, m);
-            } else if (pooled and c.candidate_source < li) {
-                if (!sh.pool) return error.NoCandidatePool;
-                try e.ops.applyPool(e.s, ch.score, n_comp_end, n_comp_end, cb, mrows, ch.pool_ms, m);
+    var seg_row: usize = 0;
+    while (seg_row < n) {
+        const seg = if (based) ch.rows.segAt(seg_row) else RowMap.Seg{ .row = 0, .n = n, .seq = 0, .slot = 0, .base = 0, .pos = @intCast(ch.start) };
+        const seg_n = seg.n;
+        const seg_end = (@as(usize, @intCast(seg.pos)) + seg_n) / lay.ratio;
+        if (based and seg_end != n_comp_end) return notPorted(@src()); // equal-length segments keep one cidx stride
+        const at: usize = if (pool) @intCast(@divTrunc(seg.base, @as(i64, @intCast(lay.ratio)))) else 0;
+        const k = indexKeyAt(k0, at, c.index_head_dim);
+        const rb = @min(rb_cap, seg_n);
+        var r0 = seg.row;
+        while (r0 < seg.row + seg_n) : (r0 += rb) {
+            // the block's rows: iq[r0:r1] and wts[r0:r1] as views (their offsets the served pointers'), vis[r0:r1] at a
+            // 16-byte-aligned address (visBlock), its selection into cidx[r0:r1]
+            const m = @min(seg.row + seg_n, r0 + rb) - r0;
+            const q = ch.iq4 + r0 * ih * id * 2;
+            const wb = ch.iw + r0 * ih * 2;
+            const vr = try visBlock(e, ch, r0, m);
+            const out = ch.cidx + r0 * kk * 8;
+            if (keyed) {
+                try tri_index.indexScore(e.t, q, k, wb, vr, n_comp_end, ch.keys, null, true, ch.tmax, false, m, ih, id);
+                try tri_index.topkSelectPruned(e.t, ch.keys, n_comp_end, ch.tmax, kk, vr, out, ch.pbufs, torch_topk, m, n_comp_end);
+            } else {
+                try tri_index.indexScore(e.t, q, k, wb, vr, n_comp_end, ch.score, null, false, null, false, m, ih, id);
+                const mrows = ch.pool + r0 * ch.pool_ms;
+                if (pooled and li == c.candidate_source) {
+                    try e.ops.blockMax(e.s, ch.score, n_comp_end, n_comp_end, cb, vr, ch.bmax, nbk, m);
+                    try e.ops.topkIndices(e.s, ch.bmax, nbk, m, nbk, pk, ch.every, ch.pidx);
+                    try e.ops.poolPick(e.s, ch.bmax, nbk, nbk, ch.pidx, pk, mrows, ch.pool_ms, 0, m);
+                } else if (pooled and c.candidate_source < li) {
+                    if (!sh.pool) return error.NoCandidatePool;
+                    try e.ops.applyPool(e.s, ch.score, n_comp_end, n_comp_end, cb, mrows, ch.pool_ms, m);
+                }
+                try e.ops.topkIndices(e.s, ch.score, n_comp_end, m, n_comp_end, kk, vr, out);
             }
-            try e.ops.topkIndices(e.s, ch.score, n_comp_end, m, n_comp_end, kk, vr, out);
         }
+        seg_row += seg_n;
     }
     if (pooled and li == c.candidate_source) sh.pool = true;
     sh.kk = kk;
+}
+
+/// A segment's key plane: the pool's FP4 codes and E8M0 scales from row `at` on (the segment's compressed base).
+fn indexKeyAt(k: tri_index.IndexK, at: usize, id: usize) tri_index.IndexK {
+    return switch (k) {
+        .fp4 => |f| .{ .fp4 = .{ .codes = f.codes + at * (id / 2), .scales = f.scales + at * (id / 32) } },
+        .bf16 => |a| .{ .bf16 = a + at * id * 2 },
+    };
+}
+
+test "indexKeyAt: a segment's key plane offset" {
+    const k: tri_index.IndexK = .{ .fp4 = .{ .codes = 0x1000, .scales = 0x2000 } };
+    const o = indexKeyAt(k, 3, 128);
+    try std.testing.expectEqual(@as(u64, 0x1000 + 3 * 64), o.fp4.codes);
+    try std.testing.expectEqual(@as(u64, 0x2000 + 3 * 4), o.fp4.scales);
 }
 
 /// topk_select's torch step, keys.topk(k).values: the top-k set of the unique int64 keys (ops.topkI64).

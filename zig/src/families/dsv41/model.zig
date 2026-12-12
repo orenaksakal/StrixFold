@@ -1254,7 +1254,7 @@ pub const Model = struct {
             const rows_based = prompt.batchChunk(ch);
             const based = prompt.basedChunk(ch);
             const cs_at: *const prompt.Caches = if (rows_based) &m.caches else &m.view;
-            const ring_at = if (based) m.rings[li] else m.ring_view[li];
+            const ring_at = if (rows_based) m.rings[li] else m.ring_view[li];
             try prompt.attention(e, ch, cs_at, &shared, li, ring_at, floor, kv_done != null and kv_done.? == li);
             if (pt) |t| try t.mark(m.stream, .attn);
             try prompt.gather(e, ch, ch.attnOut(e), ch.ga, .at(.prompt_attn, li));
@@ -1439,7 +1439,7 @@ pub const Model = struct {
                 try prompt.attnMixes(e, ch, li);
                 // hs[0] stops at replayCut and never absorbs DSpark taps; skipping it lets hs[1] share ch.taps
                 if (taps and hi == 1) if (std.mem.indexOfScalar(u16, c.dspark_taps.slice(), @intCast(li))) |j| try prompt.tap(e, ch, j); // (after the mixes, U52)
-                try prompt.attention(e, ch, if (prompt.batchChunk(ch)) &m.caches else &m.view, shh, li, if (prompt.basedChunk(ch)) m.rings[li] else m.ring_view[li], 0, false);
+                try prompt.attention(e, ch, if (prompt.batchChunk(ch)) &m.caches else &m.view, shh, li, if (prompt.batchChunk(ch)) m.rings[li] else m.ring_view[li], 0, false);
                 try Zip.nextHidden(e, ch, &pend, &pend_unpack, .at(.prompt_attn, li), ch.attnOut(e), ch.ga);
             }
             if (early) {
@@ -1466,7 +1466,7 @@ pub const Model = struct {
         for (cut..c.layers) |li| {
             try prompt.attnMixes(e, ch, li);
             if (taps) if (std.mem.indexOfScalar(u16, c.dspark_taps.slice(), @intCast(li))) |j| try prompt.tap(e, ch, j); // (after the mixes, U52)
-            try prompt.attention(e, ch, if (prompt.batchChunk(ch)) &m.caches else &m.view, &sh[1], li, if (prompt.basedChunk(ch)) m.rings[li] else m.ring_view[li], replay, li == cut);
+            try prompt.attention(e, ch, if (prompt.batchChunk(ch)) &m.caches else &m.view, &sh[1], li, if (prompt.batchChunk(ch)) m.rings[li] else m.ring_view[li], replay, li == cut);
             try prompt.gather(e, ch, ch.attnOut(e), ch.ga, .at(.prompt_attn, li));
             try prompt.ffnMixes(e, ch, li);
             try prompt.moe(e, ch, li);

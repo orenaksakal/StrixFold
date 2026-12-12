@@ -167,7 +167,7 @@ void tf_ds_aux_sparse_attn_h32_d512(tf_ds_aux_attn_args a) {
     const int64_t p = gp<const int64_t>(a.pos)[r];
     const int n_idx = has_comp ? (a.n_idx < 512 ? a.n_idx : 512) : 0;
     const int nchunks = WIN / CH + (n_idx + CH - 1) / CH;
-    const int64_t rbase = (ring && has_base) ? gp<const int64_t>(a.rbase)[r] : 0;
+    const int64_t rbase = has_base ? gp<const int64_t>(a.rbase)[r] : 0;
     const int64_t cbase = has_base && has_comp ? gp<const int64_t>(a.cbase)[r] : 0;
     // WLO: the first window position the row may read. A ring's keys below it are another request's (the replay cut):
     // masked as the gather path's wsrc begins there, so a based ring reads the same keys as a gather.
@@ -196,7 +196,7 @@ void tf_ds_aux_sparse_attn_h32_d512(tf_ds_aux_attn_args a) {
             const int64_t wp = p - (WIN - 1) + c * CH + n;
             if (wp < wlo) return -1;
             if (ring) return wp % a.ring_size + rbase;
-            return wp - wlo;
+            return wp - wlo + rbase;
         }
         kind = packed ? 3 : 2;
         return pk >= 0 ? pk + cbase : -1;                 // the pick, loaded a chunk earlier (idx_of)
