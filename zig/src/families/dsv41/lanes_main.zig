@@ -13,7 +13,7 @@ const gpu = @import("gpu");
 const dsv41 = @import("dsv41");
 const lanes = @import("lanes");
 
-const usage = "usage: tf-dsv41-lanes MODEL_DIR CACHE_DIR RANK WORLD MASTER_IP PORT KIT_DIR --requests FILE [--parallel N] [--pool P] [--context C] [--drafts 0|1] [--arena-gib G] [--engram DIR --token-map FILE] [--rdma DEVICES --rdma-kernels FATBIN] [--fix-k K] [--round-rows R] [--round-ms MS,...] [--draft-ms MS] [--streams S] [--modalities text|text_image] [--image-tokens N] [--hip-kit DIR] [--aio 0|1] [--side 0|1] [--attn-side 0|1] [--logits-sha 0|1] [--logits-dump DIR]\n";
+const usage = "usage: tf-dsv41-lanes MODEL_DIR CACHE_DIR RANK WORLD MASTER_IP PORT KIT_DIR --requests FILE [--parallel N] [--pool P] [--context C] [--drafts 0|1] [--arena-gib G] [--engram DIR --token-map FILE] [--rdma DEVICES --rdma-kernels FATBIN] [--fix-k K] [--round-rows R] [--round-ms MS,...] [--draft-ms MS] [--streams S] [--modalities text|text_image] [--image-tokens N] [--hip-kit DIR] [--aio 0|1] [--side 0|1] [--attn-side 0|1] [--logits-sha 0|1] [--logits-dump DIR] [--merge-test N]\n";
 
 const Request = struct {
     name: []const u8 = "",
@@ -50,6 +50,58 @@ fn stoppedHere(io: std.Io) bool {
     return dsv41.stop_marker.present(io, std.mem.span(dir));
 }
 
+/// --merge-test N: two deterministic N-token prompts (A, B) through separate fills (the served one-sequence path) and
+/// then one merged fill (TF_DS_PROMPT_BATCH), both ranks, and a byte comparison of each sequence's last-row logits.
+fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator, rank: u32) !u8 {
+    const e = &m.eng;
+    if (len == 0 or len > e.c.window or 2 * len > m.ch.cap) return error.BadMergeTest;
+    const ids_a = try a.alloc(i32, len);
+    defer a.free(ids_a);
+    const ids_b = try a.alloc(i32, len);
+    defer a.free(ids_b);
+    for (0..len) |i| {
+        ids_a[i] = @intCast(100 + (i * 37) % 5000);
+        ids_b[i] = @intCast(200 + (i * 53) % 5000);
+    }
+    const count: usize = @as(usize, e.world) * e.w.head.n;
+    const ref_a = try a.alloc(f32, count);
+    defer a.free(ref_a);
+    const ref_b = try a.alloc(f32, count);
+    defer a.free(ref_b);
+    const got_a = try a.alloc(f32, count);
+    defer a.free(got_a);
+    const got_b = try a.alloc(f32, count);
+    defer a.free(got_b);
+    const base_b = (len + 1) / 2 * 2; // even: ratio 2's view
+    dsv41.prompt.prompt_batch = false;
+    try m.fillBegin(0, 0);
+    _ = try m.fillChunk(ids_a, 0, len, 0, false);
+    try m.stream.synchronize();
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_a), m.promptLogits());
+    try m.fillBegin(1, base_b);
+    _ = try m.fillChunk(ids_b, 0, len, 0, false);
+    try m.stream.synchronize();
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_b), m.promptLogits());
+    dsv41.prompt.prompt_batch = true;
+    try m.fillMerged(ids_a, ids_b, 0, 0, 1, base_b);
+    try m.stream.synchronize();
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(got_a), m.ch.head_b);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(got_b), m.ch.head_g);
+    const a_ok = std.mem.eql(u8, std.mem.sliceAsBytes(ref_a), std.mem.sliceAsBytes(got_a));
+    const b_ok = std.mem.eql(u8, std.mem.sliceAsBytes(ref_b), std.mem.sliceAsBytes(got_b));
+    var amax: usize = 0;
+    var bmax: usize = 0;
+    for (got_a, 0..) |v, i| {
+        if (v > got_a[amax]) amax = i;
+    }
+    for (got_b, 0..) |v, i| {
+        if (v > got_b[bmax]) bmax = i;
+    }
+    try w.print("{{\"rank\": {d}, \"merge_test\": {{\"len\": {d}, \"a_exact\": {}, \"b_exact\": {}, \"a_argmax\": {d}, \"b_argmax\": {d}, \"a_first\": {d:.6}, \"b_first\": {d:.6}}}}}\n", .{ rank, len, a_ok, b_ok, amax, bmax, got_a[0], got_b[0] });
+    try w.flush();
+    return if (a_ok and b_ok) 0 else 1;
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const a = init.arena.allocator();
     const gpa = init.gpa;
@@ -80,6 +132,7 @@ pub fn main(init: std.process.Init) !u8 {
     var phases = false; // --profile 2: also the rounds' GPU time by phase (eager rounds)
     var serial = false; // --serial 1: every stream without drafts (one row a round)
     var fix_k: ?usize = null; // --fix-k K: every drafted stream verifies K drafts a round (a cost measurement)
+    var merge_test: ?usize = null; // --merge-test N: two N-token prompts, separate vs merged, then exit
     var ai: usize = 8;
     while (ai + 1 < args.len) : (ai += 2) {
         const key = args[ai];
@@ -118,6 +171,8 @@ pub fn main(init: std.process.Init) !u8 {
             serial = !std.mem.eql(u8, val, "0");
         } else if (std.mem.eql(u8, key, "--fix-k")) {
             fix_k = try std.fmt.parseInt(usize, val, 10);
+        } else if (std.mem.eql(u8, key, "--merge-test")) {
+            merge_test = try std.fmt.parseInt(usize, val, 10);
         } else if (std.mem.eql(u8, key, "--rdma")) {
             o.rdma_devices = val;
         } else if (std.mem.eql(u8, key, "--profile")) {
@@ -169,6 +224,25 @@ pub fn main(init: std.process.Init) !u8 {
     // engram_aio (rank-local: --side, --aio; engram_aio only with the Engram tables)
     try w.print("{{\"rank\": {d}, \"loaded_s\": {d:.1}, \"pool\": {d}, \"context\": {d}, \"drafts\": {}, \"arena_used\": {d}, \"arena_reserved\": {d}, \"replay_floor\": {}, \"side\": {}, \"engram_aio\": {}}}\n", .{ o.rank, seconds(t0, io), o.pool, m.context_cap, m.drafting(), m.arena.used, m.arena.reserved, dsv41.prompt.replay_floor, o.side, m.aio != null });
     try w.flush();
+
+    if (merge_test) |len| {
+        const code = mergeTest(m, len, w, a, o.rank) catch |err| {
+            try w.print("{{\"rank\": {d}, \"merge_test_error\": \"{s}\"}}\n", .{ o.rank, @errorName(err) });
+            try w.flush();
+            if (o.rank != 0) {
+                rank1_code = 1;
+                rank1_leaving = true;
+                return 1;
+            }
+            return 1;
+        };
+        if (o.rank != 0) {
+            rank1_code = code;
+            rank1_leaving = true;
+            return code;
+        }
+        return code;
+    }
 
     if (o.rank != 0) {
         if (profile) {

@@ -1165,6 +1165,46 @@ pub const Model = struct {
         return if (up > 0 and up <= hi) up else null;
     }
 
+    /// A merged prompt pass (TF_DS_PROMPT_BATCH): two equal-length prompts of at most a window fill one chunk, their
+    /// rows [0,n) and [n,2n); the layer loop runs once (attention/indexer per segment, MLP/MoE over both prompts'
+    /// rows), Engram reads per window, and the head of each sequence's last row (A's logits in ch.head_b, B's in
+    /// ch.head_g). The caller owns the two extents and the slots.
+    pub fn fillMerged(m: *Model, a: []const i32, b: []const i32, slot_a: usize, base_a: usize, slot_b: usize, base_b: usize) !void {
+        const e = &m.eng;
+        const c = e.c;
+        const n = a.len;
+        if (n == 0 or b.len != n or n > c.window or 2 * n > m.ch.cap or 2 * n > m.ids64.len or 2 * n > m.host_pos.len) return error.BadChunk;
+        if (!prompt.envBatch()) return error.NeedsPromptBatch;
+        if (m.dr != null) return error.MergeNeedsNoDrafts;
+        if (m.ahead) |th| th.join();
+        m.ahead = null;
+        for (0..n) |i| {
+            m.ids64[i] = a[i];
+            m.ids64[n + i] = b[i];
+        }
+        try prompt.beginMerged(e, &m.ch, m.ids64[0..n], m.ids64[n .. 2 * n], m.host_pos, slot_a, base_a, slot_b, base_b);
+        var shared: prompt.Shared = .{};
+        for (0..c.layers) |li| {
+            if (e.w.layers[li].engram_wkv != null) {
+                const eh = if (m.eh) |*x| x else return error.NoEngramTables;
+                try prompt.engramApplyMerged(e, &m.ch, eh, li, &.{
+                    .{ .row = 0, .n = n, .seq = a, .start = 0 },
+                    .{ .row = n, .n = n, .seq = b, .start = 0 },
+                });
+            }
+            try prompt.attnMixes(e, &m.ch, li);
+            try prompt.attention(e, &m.ch, &m.caches, &shared, li, m.rings[li], 0, false);
+            try prompt.gather(e, &m.ch, m.ch.attnOut(e), m.ch.ga, .at(.prompt_attn, li));
+            try prompt.ffnMixes(e, &m.ch, li);
+            try prompt.moe(e, &m.ch, li);
+            try prompt.gather(e, &m.ch, m.ch.moeOut(e), m.ch.gm, .at(.prompt_moe, li));
+            prompt.endLayer(&m.ch);
+        }
+        try prompt.headAt(e, &m.ch, n - 1);
+        try gpu.copyD2DAsync(m.ctx.d, m.stream.handle, m.ch.head_b, m.ch.head_g, e.world * e.w.head.n * 4);
+        try prompt.headAt(e, &m.ch, 2 * n - 1);
+    }
+
     /// fillChunk on one Chunk (m.ch), every gather in place.
     fn fillWhole(m: *Model, seq: []const i32, start: usize, n: usize, replay: usize) !bool {
         const e = &m.eng;

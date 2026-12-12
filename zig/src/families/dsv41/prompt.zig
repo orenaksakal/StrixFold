@@ -503,6 +503,7 @@ pub const Chunk = struct {
     head_x: u64 = 0, // bf16 [1, D]: collapse_norm of the last row
     head_l: u64 = 0, // fp32 [1, this rank's vocabulary columns]: its logits
     head_g: u64 = 0, // fp32 [world, 1, columns]: their gather (the prompt's logits, rank after rank)
+    head_b: u64 = 0, // fp32 [world, 1, columns]: a merged pass's first sequence's logits
     pending: bool = false, // gm holds a MoE gather whose post is not in h yet
     // the last moe()'s router input (what tri_norm.route read): fp32 chunk sums [n, route_kc, E] (rowmm_gate, a
     // decode-sized chunk), else fp32 logits [n, E] (route_kc 0: hipBLAS / cuBLAS, or rowmm2's fallback)
@@ -708,6 +709,7 @@ pub const Chunk = struct {
             ch.head_x = o.head_x;
             ch.head_l = o.head_l;
             ch.head_g = o.head_g;
+            ch.head_b = o.head_b;
             ch.taps = o.taps;
             ch.gxh = o.gxh;
             ch.gz = o.gz;
@@ -773,6 +775,7 @@ pub const Chunk = struct {
             ch.head_l = if (in_place_hip) 0 else try a.take(l.n * 4);
             const hn = if (two2d(e)) |t| t.hw[0] + t.hw[1] else l.n; // a rank's vocabulary half (2D: both pairs' parts)
             ch.head_g = try a.take(e.world * hn * 4);
+            ch.head_b = try a.take(e.world * hn * 4);
         }
         if (e.w.dspark) |ds| {
             // the drafter (draft.zig): its stages' linears as a layer's, main_proj, and the stages' wkv as one group
@@ -1078,9 +1081,32 @@ pub fn beginAt(e: *const Engine, ch: *Chunk, ids: []const i64, start: usize, hos
     try tri_basic.embedInit(e.t, e.w.embed, ch.ids, ch.h, ch.pre, n, e.c.hidden, e.c.hc);
 }
 
+/// beginAt for two equal-length sequences in one chunk (TF_DS_PROMPT_BATCH): their rows [0,n) and [n,2n), each with
+/// its stream's slot and extent base, positions 0..n-1 twice. The caller heads each sequence's last row.
+pub fn beginMerged(e: *const Engine, ch: *Chunk, a: []const i64, b: []const i64, host_pos: []i64, slot_a: usize, base_a: usize, slot_b: usize, base_b: usize) !void {
+    const n = a.len;
+    if (n == 0 or b.len != n or host_pos.len < 2 * n or 2 * n > ch.cap) return error.ChunkTooLong;
+    if (!envBatch()) return error.NeedsPromptBatch;
+    ch.n = 2 * n;
+    ch.start = 0;
+    ch.pending = false;
+    ch.rows.reset();
+    try ch.rows.append(0, 0, 0, @intCast(slot_a), @intCast(base_a), n);
+    try ch.rows.append(1, 0, 1, @intCast(slot_b), @intCast(base_b), n);
+    try uploadRowBases(e, ch);
+    for (0..n) |i| {
+        host_pos[i] = @intCast(i);
+        host_pos[n + i] = @intCast(i);
+    }
+    try upload(e, ch.ids, a.ptr, n * 8);
+    try upload(e, ch.ids + n * 8, b.ptr, n * 8);
+    ch.pos = ch.pos0;
+    try upload(e, ch.pos, host_pos.ptr, 2 * n * 8);
+    try tri_basic.embedInit(e.t, e.w.embed, ch.ids, ch.h, ch.pre, 2 * n, e.c.hidden, e.c.hc);
+}
+
 /// The rows' attention bases (rowBases) into ch.wbase / cb1 / cb2 / rslot, 256 rows an upload.
-fn uploadRowBases(e: *const Engine, ch: *const Chunk) !void {
-    const rows = &ch.rows;
+fn uploadRowBases(e: *const Engine, ch: *const Chunk) !void {    const rows = &ch.rows;
     const rs = e.c.window + ring_extra;
     var wb: [256]i64 = undefined;
     var c1: [256]i64 = undefined;
@@ -1872,6 +1898,86 @@ pub fn engramApply(e: *const Engine, ch: *Chunk, eh: *EngramHost, li: usize, seq
 /// half-chunk takes its rows out of the whole chunk's), their upload and this rank's projection into
 /// ch.engramOut (ch.ek, or on HIP its gather's own block). Returns
 /// the profile's clock (0 without a profile).
+/// One sequence's rows in a merged Engram read: `n` rows starting at chunk row `row`, hashed from `seq` at `start`.
+pub const EngramWindow = struct { row: usize, n: usize, seq: []const i32, start: usize };
+
+/// engram_apply over a merged chunk's windows: each window's n-grams are hashed from its own sequence, then the chunk's
+/// rows are read, projected and gated as one block.
+pub fn engramApplyMerged(e: *const Engine, ch: *Chunk, eh: *EngramHost, li: usize, windows: []const EngramWindow) !void {
+    const ew = e.w.layers[li].engram_wkv orelse return;
+    const n = ch.n;
+    const prof = eh.io != null;
+    eh.ahead_ready = .{ false, false };
+    var tq = try engramRowsWindows(e, ch, eh, li, windows, false, true);
+    const ek = ch.engramOut(e, ew.n);
+    const psum = if (two2d(e)) |two| two.rings == null or n >= 64 else false;
+    if (psum) {
+        try two2d(e).?.engramSum(e, ek, ch.ekg, ch.kv, n);
+    } else {
+        if (two2d(e)) |two| try two.quarters(e, ek, ch.ekg, n, two.ew, 4) else try e.comm.allGather(.at(.prompt_engram, li), ek, ch.ekg, n * ew.n, .f32, e.s);
+    }
+    if (prof) eh.p_x += lap(e, eh, &tq);
+    try engramGate(e, ch, eh, li, if (psum) .summed else .whole, &tq);
+}
+
+/// engramRows for a merged chunk: the windows' hashes fill the chunk's rows in order, then one table read/decode and
+/// projection over all of them.
+fn engramRowsWindows(e: *const Engine, ch: *Chunk, eh: *EngramHost, li: usize, windows: []const EngramWindow, halves: bool, post: bool) !u64 {
+    const lay = e.w.layers[li];
+    const ew = lay.engram_wkv orelse return error.NotAnEngramLayer;
+    const c = e.c;
+    const n = ch.n;
+    if (post) try engramPost(e, ch);
+    const li32: u16 = @intCast(li);
+    const l = std.mem.indexOfScalar(u16, c.engram_layers.slice(), li32) orelse return error.NotAnEngramLayer;
+    const t = eh.tables.layers.get(@intCast(li)) orelse return error.MissingEngramTable;
+    const k = eh.hi - eh.lo;
+    const m = n * k;
+    const prof = eh.io != null;
+    var tq = if (prof) pstamp(e, eh) else 0;
+    try engramHashWindows(eh, l, windows);
+    if (eh.paio) |aio| {
+        try aioGather(aio, t, eh.flat[0..m], eh.w[0 .. m * t.row_w], eh.s[0 .. m * t.row_s]);
+        engram.decodeRows(eh.w[0 .. m * t.row_w], eh.s[0 .. m * t.row_s], eh.rows[0 .. m * t.row_w], m, t.row_w, t.row_s, 8);
+    } else if (eh.rcache) |rc| {
+        try rc.gather(eh.pool, l, t, eh.flat[0..m], eh.w[0 .. m * t.row_w], eh.s[0 .. m * t.row_s]);
+        engram.decodeRows(eh.w[0 .. m * t.row_w], eh.s[0 .. m * t.row_s], eh.rows[0 .. m * t.row_w], m, t.row_w, t.row_s, 8);
+    } else {
+        try eh.pool.gatherDecode(t, eh.flat[0..m], eh.w[0 .. m * t.row_w], eh.s[0 .. m * t.row_s], eh.rows[0 .. m * t.row_w]);
+    }
+    if (m * t.row_w != n * ew.k) return error.EngramShape;
+    if (prof) eh.p_rows += lap(e, eh, &tq);
+    const rows_x = halves and engramPeer(e, li) != null;
+    const own_rows = if (rows_x) engramRowsAt(e, ch, ew.k, e.comm.rank) else ch.eb;
+    try upload(e, own_rows, eh.rows.ptr, m * t.row_w * 2);
+    if (prof) eh.p_upload += lap(e, eh, &tq);
+    if (rows_x) {
+        try mm(e, ch, colHalf(ew, e.comm.rank), own_rows, ew.k, ch.ek, .fp32, ew.n / 2);
+    } else if (halves) {
+        const r: usize = e.comm.rank;
+        const h = ew.n / 2;
+        try mm(e, ch, colHalf(ew, r), ch.eb, ew.k, ch.ek, .fp32, h);
+        try mm(e, ch, colHalf(ew, 1 - r), ch.eb, ew.k, ch.ekg + r * n * h * 4, .fp32, h);
+    } else {
+        const ek = ch.engramOut(e, ew.n);
+        try mm(e, ch, ew, ch.eb, ew.k, ek, .fp32, ew.n);
+    }
+    if (prof) eh.p_mm += lap(e, eh, &tq);
+    return tq;
+}
+
+/// The windows' rows into eh.flat: window w's `n` rows hash `seq` at `start` and land at chunks rows `row..row+n`.
+fn engramHashWindows(eh: *EngramHost, l: usize, windows: []const EngramWindow) !void {
+    const cols = eh.hasher.cols();
+    const k = eh.hi - eh.lo;
+    for (windows) |w| {
+        eh.hasher.hashes(w.seq, w.start, w.n, eh.hashes[0 .. w.n * eh.hasher.layers * cols]);
+        for (0..w.n) |r| {
+            for (0..k) |q| eh.flat[(w.row + r) * k + q] = eh.hashes[(r * eh.hasher.layers + l) * cols + eh.lo + q];
+        }
+    }
+}
+
 pub fn engramRows(e: *const Engine, ch: *Chunk, eh: *EngramHost, li: usize, seq: []const i32, halves: bool, post: bool) !u64 {
     const lay = e.w.layers[li];
     const ew = lay.engram_wkv orelse return error.NotAnEngramLayer;
@@ -2201,14 +2307,20 @@ pub fn windowLogits(e: *const Engine, ch: *Chunk, r0: usize, rows: usize, out_l:
 /// its pre, the head's columns (one row through the head's own group, fp32) and their gather: head_g holds the
 /// prompt's logits, the ranks' columns in rank order.
 pub fn head(e: *const Engine, ch: *Chunk) !void {
+    return headAt(e, ch, ch.n - 1);
+}
+
+/// The head of one row (a merged pass heads each sequence's last row).
+pub fn headAt(e: *const Engine, ch: *Chunk, row: usize) !void {
     const c = e.c;
     const n = ch.n;
+    if (row >= n) return error.BadChunk;
     if (ch.pending) {
         try tri_basic.hcPost(e.t, ch.gm, ch.h, ch.post, ch.comb, ch.h, e.world, n, c.hidden);
         ch.pending = false;
     }
-    const last_h = ch.h + (n - 1) * c.hc * c.hidden * 2;
-    const last_pre = ch.pre + (n - 1) * c.hc * 4;
+    const last_h = ch.h + row * c.hc * c.hidden * 2;
+    const last_pre = ch.pre + row * c.hc * 4;
     try tri_basic.collapseNorm(e.t, last_h, last_pre, e.w.norm, ch.head_x, c.eps, 1, c.hidden);
     const hl = e.w.head;
     try mmRows(e, ch, 1, hl, ch.head_x, c.hidden, ch.headOut(e), .fp32, hl.n);
