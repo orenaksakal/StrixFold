@@ -1183,6 +1183,7 @@ pub const Model = struct {
             m.ids64[n + i] = b[i];
         }
         try prompt.beginMerged(e, &m.ch, m.ids64[0..n], m.ids64[n .. 2 * n], m.host_pos, slot_a, base_a, slot_b, base_b);
+        try prompt.traceStep(e, &m.ch);
         var shared: prompt.Shared = .{};
         for (0..c.layers) |li| {
             if (!prompt.skip_engram and e.w.layers[li].engram_wkv != null) {
@@ -1220,6 +1221,7 @@ pub const Model = struct {
         if (pt) |t| try t.mark(m.stream, .start);
         try prompt.beginAt(e, ch, m.ids64[0..n], start, m.host_pos, m.fill_slot, m.fill_base);
         if (ch.spans.len > 0) try prompt.embedSpans(e, ch);
+        try prompt.traceStep(e, ch);
         if (pt) |t| try t.mark(m.stream, .embed);
         const taps = m.dr != null;
         var floor: usize = 0;

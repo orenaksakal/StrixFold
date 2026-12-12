@@ -81,9 +81,9 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     defer a.free(ref_on);
     const base_b = (len + 1) / 2 * 2; // even: ratio 2's view
     const stride: usize = e.c.hc * e.c.hidden;
-    const tr_a = try a.alloc(u16, (@as(usize, e.c.layers) + 1) * stride);
+    const tr_a = try a.alloc(u16, (@as(usize, e.c.layers) + 2) * stride);
     defer a.free(tr_a);
-    const tr_m = try a.alloc(u16, (@as(usize, e.c.layers) + 1) * stride);
+    const tr_m = try a.alloc(u16, (@as(usize, e.c.layers) + 2) * stride);
     defer a.free(tr_m);
     var t_a = dsv41.prompt.Trace{ .row = len - 1, .buf = tr_a };
     var t_m = dsv41.prompt.Trace{ .row = len - 1, .buf = tr_m };
