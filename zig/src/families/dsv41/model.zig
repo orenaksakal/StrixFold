@@ -1137,7 +1137,7 @@ pub const Model = struct {
     /// 0's preRead for this chunk, which its frame carries to every rank (it orders a split chunk's Engram gathers).
     pub fn fillChunk(m: *Model, seq: []const i32, start: usize, n: usize, replay: usize, pre_read: bool) !bool {
         if (n == 0 or n > m.prefill_chunk or seq.len != start + n) return error.BadChunk;
-        if (m.split_min > 0 and !prompt.envBatch()) {
+        if (m.split_min > 0) {
             const s = splitAt(n, replay -| start, m.ch.cap, m.ch2.?.cap) orelse 0;
             if (s >= m.split_min or n > m.ch.cap) {
                 if (s == 0) return error.ChunkTooLong;
@@ -1439,7 +1439,7 @@ pub const Model = struct {
                 try prompt.attnMixes(e, ch, li);
                 // hs[0] stops at replayCut and never absorbs DSpark taps; skipping it lets hs[1] share ch.taps
                 if (taps and hi == 1) if (std.mem.indexOfScalar(u16, c.dspark_taps.slice(), @intCast(li))) |j| try prompt.tap(e, ch, j); // (after the mixes, U52)
-                try prompt.attention(e, ch, &m.view, shh, li, m.ring_view[li], 0, false);
+                try prompt.attention(e, ch, if (prompt.batchChunk(ch)) &m.caches else &m.view, shh, li, if (prompt.basedChunk(ch)) m.rings[li] else m.ring_view[li], 0, false);
                 try Zip.nextHidden(e, ch, &pend, &pend_unpack, .at(.prompt_attn, li), ch.attnOut(e), ch.ga);
             }
             if (early) {
@@ -1458,15 +1458,15 @@ pub const Model = struct {
             }
         }
         // A's cut (its layer-cut mixes and kv source: A's own gathered rows only) while B's last MoE gather moves
-        const a_past = try prompt.replayCut(e, hs[0], &m.view, &sh[0], cut, replay, m.host_pos[0..s]);
+        const a_past = try prompt.replayCut(e, hs[0], if (prompt.batchChunk(hs[0])) &m.caches else &m.view, &sh[0], cut, replay, m.host_pos[0..s]);
         try Zip.flush(e, &pend, &pend_unpack);
         if (a_past) return error.SplitPastReplay;
         const ch = hs[1];
-        if (!try prompt.replayCut(e, ch, &m.view, &sh[1], cut, replay, m.host_pos[s..n])) return false;
+        if (!try prompt.replayCut(e, ch, if (prompt.batchChunk(ch)) &m.caches else &m.view, &sh[1], cut, replay, m.host_pos[s..n])) return false;
         for (cut..c.layers) |li| {
             try prompt.attnMixes(e, ch, li);
             if (taps) if (std.mem.indexOfScalar(u16, c.dspark_taps.slice(), @intCast(li))) |j| try prompt.tap(e, ch, j); // (after the mixes, U52)
-            try prompt.attention(e, ch, &m.view, &sh[1], li, m.ring_view[li], replay, li == cut);
+            try prompt.attention(e, ch, if (prompt.batchChunk(ch)) &m.caches else &m.view, &sh[1], li, if (prompt.basedChunk(ch)) m.rings[li] else m.ring_view[li], replay, li == cut);
             try prompt.gather(e, ch, ch.attnOut(e), ch.ga, .at(.prompt_attn, li));
             try prompt.ffnMixes(e, ch, li);
             try prompt.moe(e, ch, li);
