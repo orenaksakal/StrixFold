@@ -2339,6 +2339,18 @@ pub fn endLayer(ch: *Chunk) void {
     std.mem.swap(u64, &ch.pre, &ch.pre_f);
 }
 
+/// A test-only layer trace (the merge gate): after every layer, one row's streams (bf16 [hc, D]) are copied to host.
+pub const Trace = struct { row: usize, buf: []u16, at: usize = 0 };
+pub var trace: ?*Trace = null;
+pub fn traceStep(e: *const Engine, ch: *const Chunk) !void {
+    const t = trace orelse return;
+    const stride = e.c.hc * e.c.hidden;
+    if (t.at + stride > t.buf.len) return error.TraceFull;
+    try gpu.copyD2H(e.d, std.mem.sliceAsBytes(t.buf[t.at..][0..stride]), ch.h + t.row * stride * 2);
+    try e.s.synchronize();
+    t.at += stride;
+}
+
 test "hd ** -0.5 as the served build passes it" {
     try std.testing.expectEqual(@as(u32, 0x3d3504f3), @as(u32, @bitCast(scale(512))));
 }

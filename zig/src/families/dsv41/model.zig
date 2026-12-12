@@ -1199,6 +1199,7 @@ pub const Model = struct {
             try prompt.moe(e, &m.ch, li);
             try prompt.gather(e, &m.ch, m.ch.moeOut(e), m.ch.gm, .at(.prompt_moe, li));
             prompt.endLayer(&m.ch);
+            try prompt.traceStep(e, &m.ch);
         }
         try prompt.headAt(e, &m.ch, n - 1);
         try gpu.copyD2DAsync(m.ctx.d, m.stream.handle, m.ch.head_b, m.ch.head_g, e.world * e.w.head.n * 4);
@@ -1307,6 +1308,7 @@ pub const Model = struct {
             try prompt.gather(e, ch, ch.moeOut(e), ch.gm, .at(.prompt_moe, li));
             if (pt) |t| try t.mark(m.stream, .gather_m);
             prompt.endLayer(ch);
+            try prompt.traceStep(e, ch);
         }
         try m.dumpWindow(ch, seq);
         try prompt.head(e, ch);

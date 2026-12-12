@@ -52,6 +52,10 @@ fn stoppedHere(io: std.Io) bool {
 
 /// --merge-test N: two deterministic N-token prompts (A, B) through separate fills (the served one-sequence path) and
 /// then one merged fill (TF_DS_PROMPT_BATCH), both ranks, and a byte comparison of each sequence's last-row logits.
+fn bf16f(x: u16) f32 {
+    return @bitCast(@as(u32, x) << 16);
+}
+
 fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator, rank: u32) !u8 {
     const e = &m.eng;
     dsv41.prompt.skip_engram = std.c.getenv("TF_DS_MERGE_NO_ENGRAM") != null;
@@ -76,14 +80,23 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     const ref_on = try a.alloc(f32, count);
     defer a.free(ref_on);
     const base_b = (len + 1) / 2 * 2; // even: ratio 2's view
+    const stride: usize = e.c.hc * e.c.hidden;
+    const tr_a = try a.alloc(u16, (@as(usize, e.c.layers) + 1) * stride);
+    defer a.free(tr_a);
+    const tr_m = try a.alloc(u16, (@as(usize, e.c.layers) + 1) * stride);
+    defer a.free(tr_m);
+    var t_a = dsv41.prompt.Trace{ .row = len - 1, .buf = tr_a };
+    var t_m = dsv41.prompt.Trace{ .row = len - 1, .buf = tr_m };
     // a reference fill must not reuse the previous prompt's Engram ahead rows
     if (m.ahead) |th| th.join();
     m.ahead = null;
     if (m.eh) |*eh| eh.ahead_ready = .{ false, false };
     dsv41.prompt.prompt_batch = false;
+    dsv41.prompt.trace = &t_a;
     try m.fillBegin(0, 0);
     _ = try m.fillChunk(ids_a, 0, len, 0, false);
     try m.stream.synchronize();
+    dsv41.prompt.trace = null;
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_a), m.promptLogits());
     // A alone with the flag on: the based ring at this row count, no second sequence
     if (m.ahead) |th| th.join();
@@ -102,8 +115,10 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     try m.stream.synchronize();
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_b), m.promptLogits());
     dsv41.prompt.prompt_batch = true;
+    dsv41.prompt.trace = &t_m;
     try m.fillMerged(ids_a, ids_b, 0, 0, 1, base_b);
     try m.stream.synchronize();
+    dsv41.prompt.trace = null;
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(got_a), m.ch.head_b);
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(got_b), m.ch.head_g);
     const a_ok = std.mem.eql(u8, std.mem.sliceAsBytes(ref_a), std.mem.sliceAsBytes(got_a));
@@ -130,7 +145,22 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
         if (ref_b[i] > ref_b[brmax]) brmax = i;
         bdiff = @max(bdiff, @abs(v - ref_b[i]));
     }
-    try w.print("{{\"rank\": {d}, \"merge_test\": {{\"len\": {d}, \"a_exact\": {}, \"b_exact\": {}, \"a_argmax\": {d}, \"a_ref_argmax\": {d}, \"b_argmax\": {d}, \"b_ref_argmax\": {d}, \"a_maxdiff\": {d:.6}, \"b_maxdiff\": {d:.6}, \"a_first\": {d:.6}, \"b_first\": {d:.6}, \"on_exact\": {}, \"on_maxdiff\": {d:.6}, \"on_argmax\": {d}}}}}\n", .{ rank, len, a_ok, b_ok, amax, armax, bmax, brmax, adiff, bdiff, got_a[0], got_b[0], std.mem.eql(u8, std.mem.sliceAsBytes(ref_on), std.mem.sliceAsBytes(ref_a)), ondiff, on_max });
+    var first: ?usize = null;
+    var fmax: f32 = 0;
+    const steps = @min(t_a.at / stride, t_m.at / stride);
+    for (0..steps) |l| {
+        var d: f32 = 0;
+        for (0..stride) |j| {
+            const x = bf16f(tr_a[l * stride + j]);
+            const y = bf16f(tr_m[l * stride + j]);
+            d = @max(d, @abs(x - y));
+        }
+        if (d > 0 and first == null) {
+            first = l;
+            fmax = d;
+        }
+    }
+    try w.print("{{\"rank\": {d}, \"merge_test\": {{\"len\": {d}, \"a_exact\": {}, \"b_exact\": {}, \"a_argmax\": {d}, \"a_ref_argmax\": {d}, \"b_argmax\": {d}, \"b_ref_argmax\": {d}, \"a_maxdiff\": {d:.6}, \"b_maxdiff\": {d:.6}, \"on_exact\": {}, \"on_maxdiff\": {d:.6}, \"trace_steps\": {d}, \"trace_first\": {}, \"trace_maxdiff\": {d:.6}}}}}\n", .{ rank, len, a_ok, b_ok, amax, armax, bmax, brmax, adiff, bdiff, std.mem.eql(u8, std.mem.sliceAsBytes(ref_on), std.mem.sliceAsBytes(ref_a)), ondiff, steps, first orelse 9999, fmax });
     try w.flush();
     return if (a_ok and b_ok) 0 else 1;
 }
