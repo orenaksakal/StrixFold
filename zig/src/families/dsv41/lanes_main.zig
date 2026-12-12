@@ -617,14 +617,6 @@ fn mergeIso(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator,
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_q), m.ch.pre_a + (n - 1) * hc * 4);
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_s), m.ch.post + (n - 1) * hc * 4);
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_o), m.ch.comb + (n - 1) * hc * hc * 4);
-    const dd = struct {
-        fn f(x: anytype, y: anytype) f32 {
-            var v: f32 = 0;
-            if (@typeInfo(@TypeOf(x)) == .pointer) return v;
-            return v;
-        }
-    };
-    _ = dd;
     var in_h: f32 = 0;
     for (ref_h, mer_h) |x, y| in_h = @max(in_h, @abs(bf16f(x) - bf16f(y)));
     var in_p: f32 = 0;
