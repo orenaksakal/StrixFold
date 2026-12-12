@@ -314,6 +314,13 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     _ = try m.fillChunk(ids_a, 0, len, 0, false);
     try m.stream.synchronize();
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_a), m.promptLogits());
+    dsv41.prompt.stage_route = null;
+    dsv41.prompt.stage_ffn = null;
+    dsv41.prompt.stage_attn = null;
+    dsv41.prompt.stage_gather = null;
+    dsv41.prompt.stage_x = null;
+    dsv41.prompt.trace = null;
+    dsv41.prompt.stage_state = null;
     try zeroPart(m, 2 * len);
     const compact_a = try a.alloc(f32, count);
     defer a.free(compact_a);
