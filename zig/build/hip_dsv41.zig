@@ -396,6 +396,9 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const kit_dir = b.fmt("native-hip/share/tensorfold/hip/{s}/dsv41", .{o.arch});
     const install_kit = b.addInstallDirectory(.{ .source_dir = serve_kit, .install_dir = .prefix, .install_subdir = kit_dir });
     b.step("dsv41-hip-kit", "The dsv41 AMD kit alone into zig-out/native-hip/share/tensorfold/hip/<arch>/dsv41 (-Dhip-triton-kit adds w-tri's Triton kit)").dependOn(&install_kit.step);
+    // the GPU tests' own copy of it beside their native kit: glue_test's fused-kernel gates compare against the Triton
+    // variants this kit holds (a build without -Dhip-triton-kit installs none)
+    gpu_test.dependOn(&b.addInstallDirectory(.{ .source_dir = serve_kit, .install_dir = install_test, .install_subdir = "dsv41-triton-kit" }).step);
 
     // rank 0's server (tensorfold-native with the HIP engine host) and rank 1 (tf-dsv41-lanes), tf-hip-kit, the kit
     const native = b.step("native-hip", "tensorfold-native (rank 0) and tf-dsv41-lanes (rank 1) for HIP, tf-hip-kit and the dsv41 kit into zig-out/native-hip");

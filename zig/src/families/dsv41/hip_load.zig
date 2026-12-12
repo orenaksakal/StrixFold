@@ -196,7 +196,7 @@ pub fn exact(kit: *const gpu.Kit) !exact_mod.Exact {
 /// Each is the kit entry of its compiled shape (registry.json's spec: tri_aux.zig's constants).
 pub fn aux(kit: *const gpu.Kit, which: tri_aux.Which) !tri_aux.Aux {
     const p = params;
-    return .{
+    var x: tri_aux.Aux = .{
         .attn = if (which.attn) (try gpu.Kernel("aux.sparse_attn", p.AuxAttn).bind(kit, &aux_specs.attn)).f else null,
         .index = if (which.index) (try gpu.Kernel("aux.index_rows", p.AuxIndex).bind(kit, &aux_specs.index)).f else null,
         .hc_mix = if (which.hc) (try gpu.Kernel("aux.hc_mix_pf", p.AuxHcMix).bind(kit, &aux_specs.hc)).f else null,
@@ -210,6 +210,20 @@ pub fn aux(kit: *const gpu.Kit, which: tri_aux.Which) !tri_aux.Aux {
         .draft_conf = try optional(kit, "aux.draft_conf", p.AuxDraftConf),
         .draft_hip = !std.meta.eql(which, tri_aux.Which.triton),
     };
+    // TF_DS_ATTN_MERGE (unset: on with the kernel bound): a split attention window's partials are merged by the row's
+    // last arriving block, the Triton merge launch gone, its arithmetic (glue_test aux_attn_merge holds the bits)
+    x.attn_merge = x.attn != null and blk: {
+        const raw = std.c.getenv("TF_DS_ATTN_MERGE") orelse break :blk true;
+        const s = std.mem.span(raw);
+        if (s.len == 0 or std.mem.eql(u8, s, "1")) break :blk true;
+        if (std.mem.eql(u8, s, "0")) {
+            std.log.info("dsv41: the attention merge stays a Triton launch (TF_DS_ATTN_MERGE=0)", .{});
+            break :blk false;
+        }
+        std.log.err("TF_DS_ATTN_MERGE must be 0 or 1 (got '{s}')", .{s});
+        return error.BadSetting;
+    };
+    return x;
 }
 
 /// The aux kernels' registry specs.

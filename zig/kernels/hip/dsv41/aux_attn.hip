@@ -26,6 +26,8 @@
  * B: lane l holds column l % 16's 16 k; D: lane l holds column l % 16, rows 2 i + l / 16 (element i). Lanes 16-31
  * repeat 0-15's A and B. */
 #include <hip/hip_runtime.h>
+#include <hip/hip_fp16.h>
+#include <hip/hip_bf16.h>
 #include <stdint.h>
 #include "abi.h"
 
@@ -106,6 +108,111 @@ __device__ inline uint32_t pack_bf16(float a, float b) {
     __builtin_memcpy(&u, h, 4);
     return u;
 }
+
+// ---- the merge of a split window's partials (flags bit 32; the Triton _sparse_attn_merge_rot2 kernel's arithmetic) --
+
+// an fp32 value made opaque for the bf16 rounding (exl3.hip's f32_value: without it clang contracts a product and the
+// conversion into one instruction)
+__device__ __forceinline__ float f32_value(float x) {
+    asm volatile("" : "+v"(x));
+    return x;
+}
+__device__ inline float bf16r(float x) { return __bfloat162float(__float2bfloat16(f32_value(x))); }
+
+// tl.exp as the AMD Triton backend compiles it (tri/README.md): exp2(x * log2 e)
+__device__ inline float texp(float x) { return exp2f(x * 1.4426950408889634f); }
+
+// 128-point input rotation (linear_common.cuh rot128_in, exl3.hip's): the first butterfly as fma(x0, s0, +-x1 s1), six
+// butterflies lo + hi / lo - hi in lane-xor bit order; the 1 / sqrt(128) scale is left to the caller (Triton's
+// _rot128 scales its result and stores that as fp16: one rounding of the product, see merge_row)
+constexpr float HAD_SCALE = 0.08838834764831845f;
+__device__ __forceinline__ void rot128(float (&v)[4], const float (&s)[4], int lane) {
+    const float p1 = v[1] * s[1], p3 = v[3] * s[3];
+    const float a = fmaf(v[0], s[0], p1), b = fmaf(v[0], s[0], -p1);
+    const float c = fmaf(v[2], s[2], p3), d = fmaf(v[2], s[2], -p3);
+    v[0] = a + c;
+    v[1] = b + d;
+    v[2] = a - c;
+    v[3] = b - d;
+#pragma unroll
+    for (int m = 1; m < 32; m <<= 1)
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const float o = __shfl_xor(v[j], m, 32);
+            v[j] = (lane & m) ? o - v[j] : v[j] + o;
+        }
+}
+
+// _sparse_attn_merge_rot2 of one row, this block's waves taking four heads each: m and l over the splits in split
+// order, acc += po * a likewise, y = bf16(acc / l), the inverse RoPE on the last rd dims (re = fma(ye, cs, yo sn),
+// im = fma(ye, -sn, yo cs), both rounded to bf16), out = bf16, and wo_a's input rotation of each 128-block (rot128
+// with the head's suh) into xh as fp16.
+__device__ __forceinline__ void merge_row(const tf_ds_aux_attn_args& a, int r, int tid) {
+    const TF_GLOBAL float* pm = gp<const float>(a.pm);
+    const TF_GLOBAL float* pl = gp<const float>(a.pl);
+    const TF_GLOBAL float* po = gp<const float>(a.po);
+    const TF_GLOBAL float* cos_ = gp<const float>(a.cos);
+    const TF_GLOBAL float* sin_ = gp<const float>(a.sin);
+    const TF_GLOBAL float* sink = gp<const float>(a.sink);
+    const TF_GLOBAL uint16_t* suh = reinterpret_cast<const TF_GLOBAL uint16_t*>(a.suh);
+    TF_GLOBAL uint16_t* xh = reinterpret_cast<TF_GLOBAL uint16_t*>(a.xh);
+    TF_GLOBAL __bf16* out = gp<__bf16>(a.out) + (int64_t)r * H * HD;
+    const int spn = a.splits, rd = a.rd, gh = a.gh, lo = HD - rd, half_rd = rd >> 1;
+    const int lane = tid & 31, w = tid >> 5;
+    const int64_t p = gp<const int64_t>(a.rpos)[r];
+    for (int h = w; h < H; h += NWAVE) {
+        const int hb16 = h >> 4, hi = h & 15;
+        const int64_t b0 = ((int64_t)r * (H / 16) + hb16) * spn;
+        float m = -1e30f;
+        for (int sp = 0; sp < spn; ++sp) m = fmaxf(m, pm[(b0 + sp) * 16 + hi]);
+        float al[16];
+        float l = 0.f;
+        for (int sp = 0; sp < spn; ++sp) {
+            al[sp] = texp(pm[(b0 + sp) * 16 + hi] - m);
+            l = fmaf(pl[(b0 + sp) * 16 + hi], al[sp], l);
+        }
+        l += texp(sink[h] - m);
+        TF_GLOBAL uint16_t* xb = xh + ((int64_t)(h / gh) * a.rows + r) * (gh * HD) + (h % gh) * HD;
+        for (int bi = 0; bi < HD / 128; ++bi) {
+            const int d0 = bi * 128 + 4 * lane;
+            float v[4];
+#pragma unroll
+            for (int q = 0; q < 4; ++q) {
+                float acc = 0.f;
+                for (int sp = 0; sp < spn; ++sp) {
+                    const float pv = po[((b0 + sp) * 16 + hi) * HD + d0 + q];
+                    acc = fmaf(pv, al[sp], acc);
+                }
+                v[q] = bf16r(__fdiv_rn(acc, l));
+            }
+            if (d0 >= lo) {
+#pragma unroll
+                for (int q = 0; q < 2; ++q) {
+                    const int j = (d0 + 2 * q - lo) >> 1;
+                    const float cs = cos_[p * half_rd + j], sn = sin_[p * half_rd + j];
+                    const float ye = v[2 * q], yo = v[2 * q + 1];
+                    v[2 * q] = bf16r(fmaf(ye, cs, yo * sn));
+                    v[2 * q + 1] = bf16r(fmaf(ye, -sn, yo * cs));
+                }
+            }
+            *reinterpret_cast<TF_GLOBAL uint2*>(out + (int64_t)h * HD + d0) = make_uint2(pack_bf16(v[0], v[1]), pack_bf16(v[2], v[3]));
+            float s4[4];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) s4[j] = __half2float(__ushort_as_half(suh[h * HD + d0 + j]));
+            rot128(v, s4, lane);
+            uint32_t wd[4];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                // Triton's `_rot128(...).to(tl.float16)`: `v * 0.08838834764831845` with a Python float constant is
+                // fp64 there (v promoted, the product truncated to fp32), then the fp16 store's one rounding
+                const float sc = (float)((double)v[j] * 0.08838834764831845);
+                wd[j] = (uint32_t)__half_as_ushort(__float2half_rn(sc));
+            }
+            *reinterpret_cast<TF_GLOBAL uint2*>(xb + bi * 128 + 4 * lane) =
+                make_uint2(wd[0] | (wd[1] << 16), wd[2] | (wd[3] << 16));
+        }
+    }
+}
 }  // namespace
 
 // One staged key's 32 values of this thread (key t / 16, dims (t % 16) * 32 ..): the raw words, read a chunk ahead
@@ -157,6 +264,7 @@ void tf_ds_aux_sparse_attn_h32_d512(tf_ds_aux_attn_args a) {
     __shared__ __attribute__((aligned(16))) float sp[4][2][16][16]; // S partials: dims quarter x head tile x head x key
     __shared__ float m_s[H], l_s[H], al_s[H];
     __shared__ int32_t kval[2][CH];                                // the chunk's key validity (double-buffered)
+    __shared__ int last_sh;                                        // the merge's: this block arrived last for the row
     // (42.7 KB in all: three workgroups a WGP)
 
     const int r = blockIdx.x, split = blockIdx.z, splits = gridDim.z;
@@ -384,5 +492,17 @@ void tf_ds_aux_sparse_attn_h32_d512(tf_ds_aux_attn_args a) {
         const int64_t base = ((int64_t)r * (H / 16) + h / 16) * splits + split;
 #pragma unroll
         for (int j = 0; j < 8; ++j) po[(base * 16 + h % 16) * HD + (pv_n0 + j) * 16 + l16] = acc[j][i];
+    }
+    if (a.flags & 32) {
+        // the trivial merge (flags bit 32): the row's last arriving block runs the Triton merge kernel's arithmetic on
+        // the partials just written, in split order (the arrival counter is zeroed again for the next round)
+        __threadfence();
+        __syncthreads();
+        if (tid == 0) last_sh = atomicAdd(gp<int>(a.cnt) + r, 1) == a.splits - 1;
+        __syncthreads();
+        if (!last_sh) return;
+        __threadfence();
+        merge_row(a, r, tid);
+        if (tid == 0) gp<int>(a.cnt)[r] = 0;
     }
 }

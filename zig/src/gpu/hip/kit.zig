@@ -128,12 +128,19 @@ pub const Kit = struct {
         return k;
     }
 
+    /// Makes `k` the kit every later launch is checked against (`open` does it too: a second kit opened beside a
+    /// launching one takes the check over, so a test that opens another re-activates the one it launches through).
+    pub fn activate(k: *Kit) void {
+        if (!k.strict) return;
+        active = k;
+        launch_mod.before = strictCheck;
+    }
+
     pub fn deinit(k: *Kit) void {
         if (active == k) {
             active = null;
             launch_mod.before = null;
-        }
-        for (k.modules) |*mod| mod.unload();
+        }        for (k.modules) |*mod| mod.unload();
         k.by_handle.deinit(k.gpa);
         k.arena.deinit();
         k.gpa.destroy(k);

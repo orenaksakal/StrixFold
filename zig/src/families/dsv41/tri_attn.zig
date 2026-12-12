@@ -37,6 +37,7 @@ pub const Rot = struct { cos: u64, sin: u64, rd: usize, suh: u64, xh: u64, gh: u
 /// A split call's partials (rows <= decode_rows; Python allocates them): pm, pl fp32 [R * H * 8], po fp32 [R * H * 8 * HD].
 pub const Parts = struct { pm: u64, pl: u64, po: u64 };
 
+
 /// sparse_attn's arguments, Python's keyword defaults as field defaults.
 pub const Attn = struct {
     /// q [rows, h, hd] bf16; out the same shape (Python: empty_like(q) when not given)
@@ -71,6 +72,8 @@ pub const Attn = struct {
     parts: Parts = .{ .pm = 0, .pl = 0, .po = 0 },
     /// a small prompt chunk run as a large one (one split, out directly: the prompt chunks' variant)
     one_split: bool = false,
+    /// the fused merge's arrival counters (int32 [rows], zero; each launch leaves them zero), or 0 (Triton's merge).
+    cnt: u64 = 0,
 };
 
 /// sparse_attn: q -> out (o [R, H, HD]); window keys from wsrc, compressed keys comp[idx[r, j]].
@@ -108,15 +111,27 @@ pub fn sparseAttn(t: Tri, a: Attn) !void {
     const wpf = a.ring and !final;
     const hip = if (t.aux) |x| x.attn else null;
     if (hip != null and a.h == tri_aux.attn_heads and a.hd == tri_aux.attn_hd and a.window == tri_aux.attn_window and n_idx <= tri_aux.attn_max_idx) {
+        // the merge in the kernel (TF_DS_ATTN_MERGE): the same partials, merged by the row's last arriving block with
+        // the Triton merge kernel's arithmetic (exactly the chain it replaces)
+        const rm = a.rot;
+        const can_merge = (if (t.aux) |x| x.attn_merge else false) and !final and a.cnt != 0 and sp == attn_splits and
+            sp <= 16 and a.rows <= tri.decode_rows and a.hd % 128 == 0 and rm != null and
+            rm.?.rd >= 2 and rm.?.rd % 2 == 0 and rm.?.rd <= a.hd and (a.hd - rm.?.rd) % 4 == 0 and
+            rm.?.gh > 0 and a.h % rm.?.gh == 0;
         // aux.sparse_attn: the same keys (and picks list) in one pass, or the same split partials for the merge below
         const flags = @as(i32, @intFromBool(a.ring)) | @as(i32, @intFromBool(has)) << 1 | @as(i32, @intFromBool(pack)) << 2 |
-            @as(i32, @intFromBool(final)) << 3 | @as(i32, @intFromBool(based)) << 4;
+            @as(i32, @intFromBool(final)) << 3 | @as(i32, @intFromBool(based)) << 4 | @as(i32, @intFromBool(can_merge)) << 5;
         try t.runHip("aux.sparse_attn", hip.?, .{ u(a.rows), 1, u(sp) }, tri_aux.AttnArgs{
             .q = a.q, .wsrc = a.wsrc, .wlo = a.wlo, .comp = codes, .csc = csc, .idx = if (has) a.idx else a.pos, .pos = a.pos,
             .pm = pp.pm, .pl = pp.pl, .po = pp.po, .sink = a.sink, .out = a.out, .rbase = rbase, .cbase = cbase,
             .ring_size = @intCast(ring_size), .n_idx = @intCast(n_idx), .rows = @intCast(a.rows), .heads = @intCast(a.h),
             .win = @intCast(a.window), .splits = @intCast(sp), .flags = flags, .scale = a.scale,
+            .cos = if (can_merge) rm.?.cos else 0, .sin = if (can_merge) rm.?.sin else 0,
+            .suh = if (can_merge) rm.?.suh else 0, .xh = if (can_merge) rm.?.xh else 0,
+            .cnt = a.cnt, .rpos = if (can_merge) rm.?.pos orelse a.pos else 0,
+            .rd = if (can_merge) @intCast(rm.?.rd) else 0, .gh = if (can_merge) @intCast(rm.?.gh) else 0,
         });
+        if (final or can_merge) return;
     } else try t.run("_sparse_attn_part", .{ u(a.rows), u(groups), u(sp) }, &.{
         p("Q", "*bf16", a.q),              p("WSRC", "*bf16", a.wsrc),                  p("WLO", "*i64", a.wlo),    p("COMP", ct, codes),
         p("CSC", ct, csc),                 p("IDX", "*i64", if (has) a.idx else a.pos), p("POS", "*i64", a.pos),    p("PM", pt, pp.pm),

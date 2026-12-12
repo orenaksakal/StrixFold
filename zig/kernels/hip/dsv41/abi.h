@@ -250,15 +250,21 @@ TF_DS_ASSERT(offsetof(tf_ds_exl3_pf_args, x_fmt) == 228, "x_fmt");
  * FP4 codes u8 [N, 256] with csc E4M3 scales u8 [N, 32]; idx int64 [rows, n_idx] (-1 none); pos int64 [rows]; pm, pl,
  * po fp32: the split partials in the layout of the Triton _sparse_attn_part (merged by the Triton merge kernels), or
  * out bf16 [rows, 32, 512] (one pass); sink fp32 [32]; rbase / cbase int64 [rows] (per-row ring / compressed bases).
- * flags: 1 ring, 2 compressed keys, 4 packed FP4, 8 one pass, 16 per-row bases. Grid (rows, 1, splits), block 256. */
+ * flags: 1 ring, 2 compressed keys, 4 packed FP4, 8 one pass, 16 per-row bases, 32 the merge in this kernel (the
+ * last arriving block of a row runs _sparse_attn_merge_rot2's arithmetic: cos / sin fp32 [*, rd / 2], suh fp16
+ * [32 * 512], xh fp16 [32 / gh, rows, gh * 512], the rope positions rpos int64 [rows], cnt int32 [rows] the arrival
+ * counters, zero and left zero), 64 the merge's split sums as fma, 128 its fp16 store through the f32 barrier.
+ * Grid (rows, 1, splits), block 256. */
 typedef struct {
     uint64_t q, wsrc, wlo, comp, csc, idx, pos, pm, pl, po, sink, out, rbase, cbase;
     int32_t ring_size, n_idx, rows, heads;
     int32_t win, splits, flags, pad0;
     float scale;
     int32_t pad1;
+    uint64_t cos, sin, suh, xh, cnt, rpos;
+    int32_t rd, gh;
 } tf_ds_aux_attn_args;
-TF_DS_ASSERT(sizeof(tf_ds_aux_attn_args) == 152, "tf_ds_aux_attn_args size");
+TF_DS_ASSERT(sizeof(tf_ds_aux_attn_args) == 208, "tf_ds_aux_attn_args size");
 TF_DS_ASSERT(offsetof(tf_ds_aux_attn_args, q) == 0, "q");
 TF_DS_ASSERT(offsetof(tf_ds_aux_attn_args, wsrc) == 8, "wsrc");
 TF_DS_ASSERT(offsetof(tf_ds_aux_attn_args, wlo) == 16, "wlo");
@@ -283,6 +289,14 @@ TF_DS_ASSERT(offsetof(tf_ds_aux_attn_args, flags) == 136, "flags");
 TF_DS_ASSERT(offsetof(tf_ds_aux_attn_args, pad0) == 140, "pad0");
 TF_DS_ASSERT(offsetof(tf_ds_aux_attn_args, scale) == 144, "scale");
 TF_DS_ASSERT(offsetof(tf_ds_aux_attn_args, pad1) == 148, "pad1");
+TF_DS_ASSERT(offsetof(tf_ds_aux_attn_args, cos) == 152, "cos");
+TF_DS_ASSERT(offsetof(tf_ds_aux_attn_args, sin) == 160, "sin");
+TF_DS_ASSERT(offsetof(tf_ds_aux_attn_args, suh) == 168, "suh");
+TF_DS_ASSERT(offsetof(tf_ds_aux_attn_args, xh) == 176, "xh");
+TF_DS_ASSERT(offsetof(tf_ds_aux_attn_args, cnt) == 184, "cnt");
+TF_DS_ASSERT(offsetof(tf_ds_aux_attn_args, rpos) == 192, "rpos");
+TF_DS_ASSERT(offsetof(tf_ds_aux_attn_args, rd) == 200, "rd");
+TF_DS_ASSERT(offsetof(tf_ds_aux_attn_args, gh) == 204, "gh");
 
 /* w-tri: the indexer's scores of a prompt chunk (aux_index.hip, tf_ds_aux_index_rows_h32_d128). Device addresses: q
  * bf16 [rows, 32, 128]; k FP4 codes u8 [>= n, 64] with ks E8M0 scales u8 [>= n, 4]; w bf16 [rows, 32]; vis int64

@@ -184,6 +184,7 @@ pub const Round = struct {
     pm_: u64, // fp32 [R, heads, 8]: the split keys' partials
     pl_: u64,
     po_: u64, // fp32 [R, heads, 8, head_dim]
+    acnt: u64, // int32 [R]: the fused merge's arrival counters, zero (left zero)
     xhwo: u64, // fp16 [wo_a group][R, K]: wo_a's rotated input rows (the merge writes them)
     xb: u64, // fp16 [R, wo_b.k]: wo_b's rotated input rows (wo_a's epilogue writes them)
     u: u64, // bf16 [R, groups * o_lora]
@@ -337,6 +338,8 @@ pub const Round = struct {
         rd.pm_ = try a.take(R * hl * tri_attn.attn_splits * 4);
         rd.pl_ = try a.take(R * hl * tri_attn.attn_splits * 4);
         rd.po_ = try a.take(R * hl * tri_attn.attn_splits * hd * 4);
+        rd.acnt = try a.take(R * 4); // the fused attention merge's arrival counters, zero; launches leave them zero
+        try prompt.fill(e, rd.acnt, 0, R * 4);
         var wo_k: usize = 0;
         for (l0.wo_a[0..l0.groups]) |wo| wo_k += wo.k;
         rd.xhwo = try a.take(R * wo_k * 2);
@@ -885,6 +888,7 @@ fn attention(e: *const Engine, rd: *Round, ch: *const Chunk, cs: *const Caches, 
         .ring_rows = ring_rows,
         .rot = .{ .cos = rope.cos, .sin = rope.sin, .rd = rd_dim, .suh = rd.wo_suh[li], .xh = rd.xhwo, .gh = gk / hd },
         .parts = .{ .pm = rd.pm_, .pl = rd.pl_, .po = rd.po_ },
+        .cnt = rd.acnt,
     });
     try rd.mark(e, .a_core);
     var calls: [exl3_linear.gmax]exl3_linear.Call = undefined;

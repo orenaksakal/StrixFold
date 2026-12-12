@@ -42,6 +42,17 @@ pub const AttnArgs = extern struct {
     pad0: i32 = 0,
     scale: f32,
     pad1: i32 = 0,
+    /// The merge in the kernel (flags bit 5): its rope cos / sin [*, rd / 2], its suh fp16 [32 * 512] and rotated
+    /// rows xh fp16 [32 / gh, rows, gh * 512], the rope positions (int64 [rows], Drafter's own) and the arrival
+    /// counters (int32 [rows], zero, left zero).
+    cos: u64 = 0,
+    sin: u64 = 0,
+    suh: u64 = 0,
+    xh: u64 = 0,
+    cnt: u64 = 0,
+    rpos: u64 = 0,
+    rd: i32 = 0,
+    gh: i32 = 0,
 };
 
 /// tf_ds_aux_index_args. flags: 1 int64 keys, 2 (with keys) tile maxima into tmax.
@@ -197,6 +208,9 @@ pub const Aux = struct {
     markov_race_finish: ?gpu.Function = null, // multi-CTA Markov pass 2 (reduces pv/pi into send)
     draft_conf: ?gpu.Function = null, // fused drafter confidence head (replaces 5 + 2*N launches + hipBLAS xv)
     draft_hip: bool = false, // true when TF_DS_AUX != triton (enables greedy multi-CTA Markov and fused draft_conf)
+    /// The merge in aux.sparse_attn (TF_DS_ATTN_MERGE, on when the kit has the kernel): a split window's partials are
+    /// merged by the row's last arriving block instead of the Triton merge launch.
+    attn_merge: bool = false,
 };
 
 /// aux.index_rows' grid: groups of 8 rows by key-tile ranges, about 240 workgroups in all.

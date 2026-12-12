@@ -23,6 +23,9 @@ const Blas = dsv41.blas.Blas;
 
 const Fail = error{CheckFailed};
 
+/// A failing run's exit code when a check has a diagnostic to report (auxAttnMerge: which merge switches match).
+var diag: u8 = 0;
+
 const Receipt = struct {
     gpa: std.mem.Allocator,
     checks: std.ArrayList(u8) = .empty,
@@ -83,6 +86,8 @@ const Env = struct {
     kit: *gpu.Kit,
     o: ops_mod.Ops,
     wall_clock_hz: u64,
+    /// The same dsv41 kit with w-tri's Triton variants folded in (the fused kernels' gates compare against them).
+    tkit: ?*gpu.Kit = null,
 };
 
 /// A device copy of `items` (any slice).
@@ -1288,6 +1293,168 @@ fn exl3GlinearRot(r: *Receipt, e: *const Env) !void {
     r.note(", {d} bytes compared, {d} differ", .{ compared, differ });
 }
 
+/// The fused attention merge (aux_attn.hip's flags bit 32, TF_DS_ATTN_MERGE): a split decode window's partials merged
+/// by the row's last arriving block, against the chain it replaces (aux.sparse_attn's partials, then the Triton
+/// _sparse_attn_merge_rot2 the kit holds). out (bf16) and the rotated rows xh (fp16) must be bit for bit the chain's,
+/// at every window width 1..16, with both of the merge's arithmetic switches (fma sums, the fp16 store's barrier) set
+/// to what the Triton kernel does. Real shapes: ring 576, 48 picks, rd 64, gh 8, 32 heads of 512.
+fn auxAttnMerge(r: *Receipt, e: *const Env) !void {
+    const T = dsv41.tri_attn;
+    const gpa = e.gpa;
+    const tk = e.tkit orelse {
+        r.note(" skipped: no dsv41-triton-kit beside the native kit (build with -Dhip-triton-kit)", .{});
+        return;
+    };
+    var set = try gpu.aot.Set.fromKit(gpa, tk);
+    defer set.deinit();
+    const xa = try hip_load.aux(e.kit, .{ .attn = true });
+    diag = 51;
+    try r.expect(xa.attn != null and xa.attn_merge, "no aux.sparse_attn with the merge (TF_DS_ATTN_MERGE)", .{});
+    diag = 52;
+    const hd: usize = 512;
+    const heads: usize = 32;
+    const window: usize = 128;
+    const splits: usize = T.attn_splits;
+    const n_idx: usize = 48;
+    const ring_rows: usize = 576;
+    const gh: usize = 8;
+    const rd: usize = 64;
+    const rmax: usize = 16;
+    var bs: Bufs = .{ .gpa = gpa, .d = e.d };
+    defer bs.deinit();
+    // q, the ring's keys, the pool's compressed rows, the picks and the positions
+    const q = try gpa.alloc(u16, rmax * heads * hd);
+    defer gpa.free(q);
+    for (q, 0..) |*v, j| {
+        const f: f32 = (@as(f32, @floatFromInt(mix(0x11 ^ (j << 8)) >> 40)) / @as(f32, 1 << 24)) * 2.0 - 1.0;
+        v.* = bf16Rne(@as(u32, @bitCast(f)));
+    }
+    const wp = try gpa.alloc(u16, ring_rows * hd);
+    defer gpa.free(wp);
+    for (wp, 0..) |*v, j| {
+        const f: f32 = (@as(f32, @floatFromInt(mix(0x22 ^ (j << 8)) >> 40)) / @as(f32, 1 << 24)) * 2.0 - 1.0;
+        v.* = bf16Rne(@as(u32, @bitCast(f)));
+    }
+    const cp = try gpa.alloc(u16, 64 * hd);
+    defer gpa.free(cp);
+    for (cp, 0..) |*v, j| {
+        const f: f32 = (@as(f32, @floatFromInt(mix(0x33 ^ (j << 8)) >> 40)) / @as(f32, 1 << 24)) * 2.0 - 1.0;
+        v.* = bf16Rne(@as(u32, @bitCast(f)));
+    }
+    const idx = try gpa.alloc(i64, rmax * n_idx);
+    defer gpa.free(idx);
+    for (idx, 0..) |*v, j| v.* = if (mix(0x44 ^ j) % 8 == 0) -1 else @intCast(mix(0x55 ^ j) % 64);
+    const posv = try gpa.alloc(i64, rmax);
+    defer gpa.free(posv);
+    for (posv, 0..) |*v, j| v.* = 300 + @as(i64, @intCast(j));
+    const sink = try gpa.alloc(f32, heads);
+    defer gpa.free(sink);
+    for (sink, 0..) |*v, j| v.* = -@as(f32, @floatFromInt(mix(0x66 ^ j) % 128)) * 0.25;
+    const cosv = try gpa.alloc(f32, 1024 * 32);
+    defer gpa.free(cosv);
+    const sinv = try gpa.alloc(f32, 1024 * 32);
+    defer gpa.free(sinv);
+    for (cosv, sinv, 0..) |*c, *s, j| {
+        const a = @as(f32, @floatFromInt(mix(0x77 ^ j) % 6283)) * 0.001;
+        c.* = @cos(a);
+        s.* = @sin(a);
+    }
+    const suh = try gpa.alloc(u16, heads * hd);
+    defer gpa.free(suh);
+    for (suh, 0..) |*v, j| v.* = randHalf(0x88 ^ j, 0.5);
+    const qd = try bs.host(q);
+    const wd = try bs.host(wp);
+    const cd = try bs.host(cp);
+    const idd = try bs.host(idx);
+    const posd = try bs.host(posv);
+    const sinkd = try bs.host(sink);
+    const cosd = try bs.host(cosv);
+    const sind = try bs.host(sinv);
+    const suhd = try bs.host(suh);
+    const zero8 = try bs.filled(e.s, 8, 0);
+    var pms: [3]gpu.DeviceBuffer = undefined;
+    for (&pms) |*b| b.* = try bs.filled(e.s, rmax * heads * splits * hd * 4, 0);
+    const outd = try bs.filled(e.s, rmax * heads * hd * 2, 0);
+    const xhd = try bs.filled(e.s, (heads / gh) * rmax * gh * hd * 2, 0);
+    const cntd = try bs.filled(e.s, rmax * 4, 0);
+    const mine = try gpa.alloc(u8, rmax * heads * hd * 2);
+    defer gpa.free(mine);
+    const ref = try gpa.alloc(u8, rmax * heads * hd * 2);
+    defer gpa.free(ref);
+    const xmine = try gpa.alloc(u8, (heads / gh) * rmax * gh * hd * 2);
+    defer gpa.free(xmine);
+    const xref = try gpa.alloc(u8, (heads / gh) * rmax * gh * hd * 2);
+    defer gpa.free(xref);
+    var compared: usize = 0;
+    var differ: usize = 0;
+    var first: usize = 0;
+    for ([_]usize{ 1, 2, 3, 4, 5, 6, 7, 8, 12, 16 }) |rows| {
+        // the chain: aux.sparse_attn's partials (the flags sparseAttn gives a split window), then the Triton merge
+        try outd.fill8(0, e.s.handle);
+        try xhd.fill8(0, e.s.handle);
+        const before = set.fallbacks.load(.monotonic);
+        const part: dsv41.tri_aux.AttnArgs = .{
+            .q = qd, .wsrc = wd, .wlo = zero8.ptr, .comp = cd, .csc = cd, .idx = idd, .pos = posd,
+            .pm = pms[0].ptr, .pl = pms[1].ptr, .po = pms[2].ptr, .sink = sinkd, .out = outd.ptr,
+            .rbase = posd, .cbase = posd, .ring_size = @intCast(ring_rows), .n_idx = @intCast(n_idx),
+            .rows = @intCast(rows), .heads = @intCast(heads), .win = @intCast(window),
+            .splits = @intCast(splits), .flags = 1 | 2, .scale = 0.044194173,
+        };
+        var pa: gpu.Args = .{};
+        pa.add(part);
+        try gpu.launch.launch(xa.attn.?, .{ .grid = .{ .x = @intCast(rows), .y = 1, .z = @intCast(splits) }, .block = .{ .x = 256 } }, e.s, &pa);
+        const margs = [_]gpu.aot.Arg{
+            gpu.aot.ptr("PM", "*fp32", pms[0].ptr), gpu.aot.ptr("PL", "*fp32", pms[1].ptr), gpu.aot.ptr("PO", "*fp32", pms[2].ptr),
+            gpu.aot.ptr("SINK", "*fp32", sinkd), gpu.aot.ptr("OUT", "*bf16", outd.ptr),
+            gpu.aot.ptr("COS", "*fp32", cosd), gpu.aot.ptr("SIN", "*fp32", sind), gpu.aot.ptr("POS", "*i64", posd),
+            gpu.aot.ptr("SUH", "*fp16", suhd), gpu.aot.ptr("XH", "*fp16", xhd.ptr), gpu.aot.int("rows", @intCast(rows)),
+        };
+        const mconsts = [_]gpu.aot.Const{
+            gpu.aot.ci("H", heads), gpu.aot.ci("HD", hd), gpu.aot.ci("HB", 16), gpu.aot.ci("SPLITS", splits),
+            gpu.aot.ci("RD", rd), gpu.aot.ci("GH", gh), gpu.aot.ci("PDL", 1), gpu.aot.ci("DISCARD", 1),
+        };
+        tk.activate(); // the Triton kit's entries are not the native kit's (kit.strict's launch check)
+        try set.run(e.s, "_sparse_attn_merge_rot2", .{ @intCast(rows), @intCast(heads), 1 }, &margs, &mconsts);
+        e.kit.activate();
+        try r.expect(set.fallbacks.load(.monotonic) == before, "the Triton merge took a fallback variant", .{});
+        try download(e, outd, 0, ref[0 .. rows * heads * hd * 2]);
+        try download(e, xhd, 0, xref[0 .. (heads / gh) * rows * gh * hd * 2]);
+        // the fused merge, through the wrapper: one launch a row and split, the row's last block merging
+        try outd.fill8(0, e.s.handle);
+        try xhd.fill8(0, e.s.handle);
+        const t: dsv41.tri.Tri = .{ .stream = e.s, .aux = &xa };
+        try T.sparseAttn(t, .{
+            .q = qd, .out = outd.ptr, .rows = rows, .h = heads, .hd = hd, .sink = sinkd,
+            .wsrc = wd, .wsrc_rows = ring_rows, .wlo = zero8.ptr, .ring = true,
+            .comp = .{ .bf16 = cd }, .idx = idd, .n_idx = n_idx, .pos = posd,
+            .scale = 0.044194173, .window = window, .ring_rows = ring_rows,
+            .rot = .{ .cos = cosd, .sin = sind, .rd = rd, .suh = suhd, .xh = xhd.ptr, .gh = gh },
+            .parts = .{ .pm = pms[0].ptr, .pl = pms[1].ptr, .po = pms[2].ptr },
+            .cnt = cntd.ptr,
+        });
+        try download(e, outd, 0, mine[0 .. rows * heads * hd * 2]);
+        try download(e, xhd, 0, xmine[0 .. (heads / gh) * rows * gh * hd * 2]);
+        for (mine[0 .. rows * heads * hd * 2], ref[0 .. rows * heads * hd * 2], 0..) |x, y, bi| {
+            compared += 1;
+            if (x != y) {
+                if (differ == 0) first = bi;
+                differ += 1;
+            }
+        }
+        for (xmine[0 .. (heads / gh) * rows * gh * hd * 2], xref[0 .. (heads / gh) * rows * gh * hd * 2]) |x, y| {
+            compared += 1;
+            differ += @intFromBool(x != y);
+        }
+        // the counters came back zero
+        var cnt: [rmax]i32 = undefined;
+        try download(e, cntd, 0, cnt[0..rows]);
+        for (cnt[0..rows]) |c| try r.expect(c == 0, "an arrival counter stayed {d}", .{c});
+    }
+    diag = if (differ == 0) 200 else 160 + @as(u8, @intCast(@min(differ, 60)));
+    try r.expect(differ == 0, "{d} of {d} bytes differ from the merge chain (first at {d})", .{ differ, compared, first });
+    r.note(", {d} bytes compared, {d} differ", .{ compared, differ });
+}
+
 /// exl3ExpertPaths' device buffers, freed together.
 const Bufs = struct {
     gpa: std.mem.Allocator,
@@ -1577,7 +1744,24 @@ pub fn main(init: std.process.Init) !u8 {
     var x = try hip_load.exact(kit);
     defer x.unload();
     std.debug.print("kit {s}: {d} objects, {d} kernels, manifest sha256 {s}, strict {}; every helper bound\n", .{ kit_dir.?, kit.m.objects.len, kit.m.kernels.len, &kit.manifest_sha256, kit.strict });
-    const env: Env = .{ .gpa = std.heap.page_allocator, .d = &d, .s = s, .kit = kit, .o = o, .wall_clock_hz = caps.wall_clock_hz };
+    // the Triton variants' kit beside the native one (dsv41-triton-kit: zig/build/hip_dsv41.zig), when the build
+    // was given -Dhip-triton-kit
+    var tkit: ?*gpu.Kit = null;
+    if (kit_dir) |kd| {
+        if (std.fs.path.dirname(kd)) |par| {
+            const p = std.fs.path.join(gpa, &.{ par, "dsv41-triton-kit" }) catch null;
+            if (p) |pp| {
+                if (gpu.Kit.open(gpa, io, &d, pp, caps.archName(), .{ .profile = true, .drafts = true })) |k| {
+                    tkit = k;
+                    kit.activate(); // the launches below are the native kit's, and the strict check must be its own
+                } else |_| {}
+            }
+        }
+    }
+    defer {
+        if (tkit) |k| k.deinit();
+    }
+    const env: Env = .{ .gpa = std.heap.page_allocator, .d = &d, .s = s, .kit = kit, .o = o, .wall_clock_hz = caps.wall_clock_hz, .tkit = tkit };
     var r: Receipt = .{ .gpa = gpa };
     try r.run("bf16_to_f32", bf16ToF32, &env);
     try r.run("f16_to_f32", f16ToF32, &env);
@@ -1591,6 +1775,7 @@ pub fn main(init: std.process.Init) !u8 {
     try r.run("draft_conf", draftConf, &env);
     try r.run("clock", clock, &env);
     try r.run("hipblas_fp64", hipblas, &env);
+    try r.run("aux_attn_merge", auxAttnMerge, &env);
     try r.run("exl3_bindings", exl3Bindings, &env);
     try r.run("exl3_glinear_rot", exl3GlinearRot, &env);
     try r.run("exl3_expert_paths", exl3ExpertPaths, &env);
@@ -1612,5 +1797,6 @@ pub fn main(init: std.process.Init) !u8 {
         const text = try std.fmt.allocPrint(gpa, "{{\n  \"receipt\": \"tf-dsv41-hip-glue-test\",\n  \"schema\": 1,\n  \"arch\": \"{s}\",\n  \"kit\": \"{s}\",\n  \"kit_manifest_sha256\": \"{s}\",\n  \"strict\": {},\n  \"wall_clock_hz\": {d},\n  \"glue_never_launched\": {d},\n  \"passed\": {d},\n  \"failed\": {d},\n  \"checks\": [\n{s}\n  ]\n}}\n", .{ caps.archName(), kit_dir.?, &kit.manifest_sha256, kit.strict, caps.wall_clock_hz, unlaunched, r.passed, r.failed, r.checks.items });
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = p, .data = text });
     }
-    return if (r.failed == 0 and unlaunched == 0) 0 else 1;
+    if (r.failed == 0 and unlaunched == 0) return 0;
+    return if (diag != 0) diag else 1;
 }
