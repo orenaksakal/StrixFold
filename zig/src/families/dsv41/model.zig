@@ -630,9 +630,9 @@ pub const Model = struct {
         }
         const caps = chunkCapsFor(m.split_min, m.prefill_chunk); // (the handshake's chunk_caps)
         // a chunk's compressed keys are its stream's (to the context); the caches hold every stream's extent (the pool)
-        m.ch = try prompt.Chunk.init(&m.eng, &m.arena, caps[0], m.context_cap);
+        m.ch = try prompt.Chunk.init(&m.eng, &m.arena, m.gpa, caps[0], m.context_cap);
         // the second half shares every step-local scratch buffer with the first (the halves run sequentially on one stream)
-        if (caps[1] > 0) m.ch2 = try prompt.Chunk.initSharing(&m.eng, &m.arena, caps[1], m.context_cap, &m.ch);
+        if (caps[1] > 0) m.ch2 = try prompt.Chunk.initSharing(&m.eng, &m.arena, m.gpa, caps[1], m.context_cap, &m.ch);
         m.caches = try prompt.Caches.init(&m.eng, &m.arena, o.pool, m.streams);
         m.blas = try blas.Blas.open(m.stream, m.ch.blas_ws);
         errdefer m.blas.close();
@@ -778,6 +778,8 @@ pub const Model = struct {
         m.rd.dropPrefetch();
         m.rd.dropAttnSide();
         m.rd.dropSharedSide();
+        if (m.ch2) |*c| c.deinit(m.gpa);
+        m.ch.deinit(m.gpa);
         if (m.aio) |x| x.deinit();
         if (m.paio) |x| x.deinit();
         if (m.ecache) |x| x.deinit();

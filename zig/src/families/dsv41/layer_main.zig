@@ -805,7 +805,8 @@ pub fn main(init: std.process.Init) !u8 {
         tp2_ring = try dsv41.model.Model.openRing(gpa, &driver, try dsv41.rdma.Kernels.load(tp2_mod.?), devices.items, rank, &coll_, stream);
         eng.ring = tp2_ring;
     }
-    var ch = try prompt.Chunk.init(&eng, &arena, chunk_rows, tokens);
+    var ch = try prompt.Chunk.init(&eng, &arena, gpa, chunk_rows, tokens);
+    defer ch.deinit(gpa);
     // a drafting recording's pool: MultiDecoder's slots (each stream's window rings and positional stores)
     const slots: usize = if (budgets.len > 0) draft_mod.default_streams else 1;
     const caches = try prompt.Caches.init(&eng, &arena, tokens, slots);

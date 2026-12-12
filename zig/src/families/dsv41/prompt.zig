@@ -195,6 +195,82 @@ pub fn overlap(sp: Span, start: usize, n: usize) ?[2]usize {
     return if (lo < hi) .{ lo - start, hi - start } else null;
 }
 
+/// The per-row mapping a batched prompt pass needs: the row's sequence, its first position, the row's position and the
+/// cache set it resumes. The one-sequence path fills every row with seq 0, start ch.start, cache 0.
+pub const Row = struct { seq: i32, start: i64, pos: i64, cache: i32 };
+
+pub const RowMap = struct {
+    seq: []i32,
+    start: []i64,
+    pos: []i64,
+    cache: []i32,
+    n: usize = 0,
+    cap: usize = 0,
+
+    pub fn init(gpa: std.mem.Allocator, cap: usize) !RowMap {
+        const seq = try gpa.alloc(i32, cap);
+        errdefer gpa.free(seq);
+        const start = try gpa.alloc(i64, cap);
+        errdefer gpa.free(start);
+        const pos = try gpa.alloc(i64, cap);
+        errdefer gpa.free(pos);
+        const cache = try gpa.alloc(i32, cap);
+        return .{ .seq = seq, .start = start, .pos = pos, .cache = cache, .cap = cap };
+    }
+
+    pub fn deinit(self: *RowMap, gpa: std.mem.Allocator) void {
+        gpa.free(self.seq);
+        gpa.free(self.start);
+        gpa.free(self.pos);
+        gpa.free(self.cache);
+        self.* = .{ .seq = &.{}, .start = &.{}, .pos = &.{}, .cache = &.{} };
+    }
+
+    pub fn reset(self: *RowMap) void {
+        self.n = 0;
+    }
+
+    /// One sequence: every row starts at `start`, its position is `start + i`, cache 0.
+    pub fn single(self: *RowMap, start: usize, rows: usize) !void {
+        self.reset();
+        try self.append(0, start, 0, rows);
+    }
+
+    pub fn append(self: *RowMap, seq: i32, start: usize, cache: i32, rows: usize) !void {
+        if (self.n + rows > self.cap) return error.RowMapTooLong;
+        for (0..rows) |i| {
+            self.seq[self.n + i] = seq;
+            self.start[self.n + i] = @intCast(start);
+            self.pos[self.n + i] = @intCast(start + i);
+            self.cache[self.n + i] = cache;
+        }
+        self.n += rows;
+    }
+
+    pub fn at(self: *const RowMap, i: usize) Row {
+        std.debug.assert(i < self.n);
+        return .{ .seq = self.seq[i], .start = self.start[i], .pos = self.pos[i], .cache = self.cache[i] };
+    }
+};
+
+test "RowMap: one sequence and two appended sequences" {
+    var rows = try RowMap.init(std.testing.allocator, 8);
+    defer rows.deinit(std.testing.allocator);
+    try rows.single(4, 3);
+    try std.testing.expectEqual(@as(usize, 3), rows.n);
+    try std.testing.expectEqual(Row{ .seq = 0, .start = 4, .pos = 4, .cache = 0 }, rows.at(0));
+    try std.testing.expectEqual(@as(i64, 6), rows.at(2).pos);
+    try rows.append(1, 10, 2, 2);
+    try rows.append(2, 20, 3, 2);
+    try std.testing.expectEqual(@as(usize, 7), rows.n);
+    try std.testing.expectEqual(Row{ .seq = 1, .start = 10, .pos = 10, .cache = 2 }, rows.at(3));
+    try std.testing.expectEqual(Row{ .seq = 2, .start = 20, .pos = 21, .cache = 3 }, rows.at(6));
+    try std.testing.expectError(error.RowMapTooLong, rows.append(3, 30, 0, 2));
+}
+
+/// TF_DS_PROMPT_BATCH=1: a prompt pass may carry rows from more than one sequence (default off: one sequence).
+pub var batch = false;
+
 pub const Chunk = struct {
     cap: usize,
     spans: []const Span = &.{}, // the prompt's image spans (absolute positions)
@@ -203,6 +279,8 @@ pub const Chunk = struct {
     wts_vl: u64 = 0, // fp32 [cap, slots]
     n: usize = 0,
     start: usize = 0,
+    rows: RowMap,
+    owns_rows: bool = true,
     ids: u64, // int64 [cap]
     pos: u64, // int64 [n]: start .. start + n (pos0; a replay cut uploads pos[first:] there)
     pos0: u64, // int64 [cap]: the chunk's positions (begin() writes them, a replay cut its rows')
@@ -328,13 +406,13 @@ pub const Chunk = struct {
         return e.sendOf(ch.head_l, ch.head_g, e.w.head.n * 4);
     }
 
-    pub fn init(e: *const Engine, a: *Arena, cap: usize, tokens: usize) !Chunk {
-        return initSharing(e, a, cap, tokens, null);
+    pub fn init(e: *const Engine, a: *Arena, gpa: std.mem.Allocator, cap: usize, tokens: usize) !Chunk {
+        return initSharing(e, a, gpa, cap, tokens, null);
     }
 
     /// init; with `scratch` (the other half of a split chunk, the same rows) every step-local compute buffer is shared
     /// (the halves run sequentially on one stream), keeping only cross-layer and in-flight gather buffers distinct.
-    pub fn initSharing(e: *const Engine, a: *Arena, cap: usize, tokens: usize, scratch: ?*const Chunk) !Chunk {
+    pub fn initSharing(e: *const Engine, a: *Arena, gpa: std.mem.Allocator, cap: usize, tokens: usize, scratch: ?*const Chunk) !Chunk {
         if (scratch) |o| if (o.cap != cap) return error.ScratchCapDiffers;
         const c = e.c;
         const d = c.hidden;
@@ -355,6 +433,9 @@ pub const Chunk = struct {
         ch.n = 0;
         ch.start = 0;
         ch.pending = false;
+        ch.rows = try RowMap.init(gpa, cap);
+        errdefer ch.rows.deinit(gpa);
+        ch.owns_rows = true;
         // Cross-layer persistent state (distinct between split halves)
         ch.ids = try a.take(cap * 8);
         ch.pos0 = try a.take(cap * 8);
@@ -595,6 +676,10 @@ pub const Chunk = struct {
         }
         return ch;
     }
+
+    pub fn deinit(ch: *Chunk, gpa: std.mem.Allocator) void {
+        if (ch.owns_rows) ch.rows.deinit(gpa);
+    }
 };
 
 /// A layer's linears in the chunk's grouped-linear sizes (its attention input group, its wo_a group, each alone at 128
@@ -822,6 +907,8 @@ pub fn begin(e: *const Engine, ch: *Chunk, ids: []const i64, start: usize, host_
     ch.n = n;
     ch.start = start;
     ch.pending = false;
+    if (std.c.getenv("TF_DS_PROMPT_BATCH")) |v| batch = !std.mem.eql(u8, std.mem.span(v), "0");
+    if (batch) try ch.rows.single(ch.start, n);
     for (host_pos[0..n], 0..) |*p, i| p.* = @intCast(start + i);
     try upload(e, ch.ids, ids.ptr, n * 8);
     ch.pos = ch.pos0;
