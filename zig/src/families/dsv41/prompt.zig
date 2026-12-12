@@ -1397,7 +1397,7 @@ fn indexer(e: *const Engine, ch: *Chunk, cs: *const Caches, sh: *Shared, li: usi
     if (based) for (0..n) |i| {
         if (ch.rows.seq[i] != ch.rows.seq[0] or ch.rows.base[i] != ch.rows.base[0]) return notPorted(@src());
     };
-    const at: usize = if (based) @intCast(ch.rows.base[0] / @as(i64, @intCast(lay.ratio))) else 0;
+    const at: usize = if (based) @intCast(@divTrunc(ch.rows.base[0], @as(i64, @intCast(lay.ratio)))) else 0;
     const k: tri_index.IndexK = .{ .fp4 = .{
         .codes = cs.idx_codes[src] + at * (c.index_head_dim / 2),
         .scales = cs.idx_scales[src] + at * (c.index_head_dim / 32),
