@@ -187,6 +187,12 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     defer a.free(r_post19);
     const m_post19 = try a.alloc(f32, hc);
     defer a.free(m_post19);
+    const r_gm = try a.alloc(f32, @as(usize, e.world) * e.c.hidden);
+    defer a.free(r_gm);
+    const m_gm = try a.alloc(f32, @as(usize, e.world) * e.c.hidden);
+    defer a.free(m_gm);
+    var sg_a = dsv41.prompt.StageGm{ .layer = cl - 1, .row = len - 1, .out = r_gm };
+    var sg_m = dsv41.prompt.StageGm{ .layer = cl - 1, .row = len - 1, .out = m_gm };
     var ss_a = dsv41.prompt.StageState{ .layer = cl, .row = len - 1, .pre = r_pre, .prea = r_prea, .post = r_post, .comb = r_comb, .part = r_part, .pre19 = r_pre19, .post19 = r_post19 };
     var ss_m = dsv41.prompt.StageState{ .layer = cl, .row = len - 1, .pre = m_pre, .prea = m_prea, .post = m_post, .comb = m_comb, .part = m_part, .pre19 = m_pre19, .post19 = m_post19 };
     const tr_b = try a.alloc(u16, (@as(usize, e.c.layers) + 2) * stride);
@@ -203,6 +209,7 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     dsv41.prompt.stage_ffn = &f_a;
     dsv41.prompt.stage19 = &s19_a;
     dsv41.prompt.stage_state = &ss_a;
+    dsv41.prompt.stage_gm = &sg_a;
     try m.fillBegin(0, 0);
     _ = try m.fillChunk(ids_a, 0, len, 0, false);
     try m.stream.synchronize();
@@ -212,6 +219,7 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     dsv41.prompt.stage_ffn = null;
     dsv41.prompt.stage19 = null;
     dsv41.prompt.stage_state = null;
+    dsv41.prompt.stage_gm = null;
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_a), m.promptLogits());
     try gpu.copyD2H(m.ctx.d, ref_cc, m.caches.comp_codes[cl]);
     try gpu.copyD2H(m.ctx.d, ref_cs, m.caches.comp_scales[cl]);
@@ -242,6 +250,7 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     dsv41.prompt.stage_ffn = &f_m;
     dsv41.prompt.stage19 = &s19_m;
     dsv41.prompt.stage_state = &ss_m;
+    dsv41.prompt.stage_gm = &sg_m;
     try m.fillMerged(ids_a, ids_b, 0, 0, 1, base_b);
     try m.stream.synchronize();
     dsv41.prompt.trace = null;
@@ -250,6 +259,7 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     dsv41.prompt.stage_ffn = null;
     dsv41.prompt.stage19 = null;
     dsv41.prompt.stage_state = null;
+    dsv41.prompt.stage_gm = null;
     var ao_max: f32 = 0;
     for (ref_ao, mer_ao) |x, y| ao_max = @max(ao_max, @abs(x - y));
     var ga_max: f32 = 0;
@@ -278,6 +288,8 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     for (r_part, m_part) |x, y| part_max = @max(part_max, @abs(x - y));
     var post19_max: f32 = 0;
     for (r_post19, m_post19) |x, y| post19_max = @max(post19_max, @abs(x - y));
+    var gm_max: f32 = 0;
+    for (r_gm, m_gm) |x, y| gm_max = @max(gm_max, @abs(x - y));
     var state_first: usize = 9999;
     var state_max: f32 = 0;
     const st_steps = @min(t_a.s_at, t_m.s_at);
@@ -363,7 +375,7 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
             fmax = d;
         }
     }
-    try w.print("{{\"rank\": {d}, \"merge_test\": {{\"len\": {d}, \"a_exact\": {}, \"b_exact\": {}, \"a_maxdiff\": {d:.6}, \"b_maxdiff\": {d:.6}, \"on_exact\": {}, \"on_maxdiff\": {d:.6}, \"trace_first\": {}, \"trace_maxdiff\": {d:.6}, \"pre_max\": {d:.6}, \"prea_max\": {d:.6}, \"post_max\": {d:.6}, \"comb_max\": {d:.6}, \"pre19_max\": {d:.6}, \"part_max\": {d:.6}, \"post19_max\": {d:.6}, \"state_first\": {d}, \"state_max\": {d:.6}}}}}\n", .{ rank, len, a_ok, b_ok, adiff, bdiff, std.mem.eql(u8, std.mem.sliceAsBytes(ref_on), std.mem.sliceAsBytes(ref_a)), ondiff, first orelse 9999, fmax, pre_max, prea_max, post_max, comb_max, pre19_max, part_max, post19_max, state_first, state_max });
+    try w.print("{{\"rank\": {d}, \"merge_test\": {{\"len\": {d}, \"a_exact\": {}, \"b_exact\": {}, \"a_maxdiff\": {d:.6}, \"b_maxdiff\": {d:.6}, \"on_exact\": {}, \"on_maxdiff\": {d:.6}, \"trace_first\": {}, \"trace_maxdiff\": {d:.6}, \"pre_max\": {d:.6}, \"prea_max\": {d:.6}, \"post_max\": {d:.6}, \"comb_max\": {d:.6}, \"pre19_max\": {d:.6}, \"part_max\": {d:.6}, \"post19_max\": {d:.6}, \"state_first\": {d}, \"state_max\": {d:.6}, \"gm_max\": {d:.6}}}}}\n", .{ rank, len, a_ok, b_ok, adiff, bdiff, std.mem.eql(u8, std.mem.sliceAsBytes(ref_on), std.mem.sliceAsBytes(ref_a)), ondiff, first orelse 9999, fmax, pre_max, prea_max, post_max, comb_max, pre19_max, part_max, post19_max, state_first, state_max, gm_max });
     try w.flush();
     return if (a_ok and b_ok) 0 else 1;
 }

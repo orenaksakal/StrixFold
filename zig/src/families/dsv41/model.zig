@@ -1208,6 +1208,7 @@ pub const Model = struct {
             try prompt.stageFfnMoe(e, &m.ch, li);
             try prompt.stageMoe19(e, &m.ch, li);
             try prompt.gather(e, &m.ch, m.ch.moeOut(e), m.ch.gm, .at(.prompt_moe, li));
+            try prompt.stageGm(e, &m.ch, li);
             prompt.endLayer(&m.ch);
             try prompt.traceStep(e, &m.ch);
         }
@@ -1326,6 +1327,7 @@ pub const Model = struct {
             try prompt.stageMoe19(e, ch, li);
             if (pt) |t| try t.mark(m.stream, .moe);
             try prompt.gather(e, ch, ch.moeOut(e), ch.gm, .at(.prompt_moe, li));
+            try prompt.stageGm(e, ch, li);
             if (pt) |t| try t.mark(m.stream, .gather_m);
             prompt.endLayer(ch);
             try prompt.traceStep(e, ch);
