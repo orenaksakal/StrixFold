@@ -390,6 +390,9 @@ pub var zero_part = false;
 /// The merge bench's synchronization level: 1 after a layer, 2 after attention, 3 after MoE, 4 after Engram,
 /// 5 after the FFN mixes (0: none, the realistic run).
 pub var bench_sync: u8 = 0;
+/// A test-only switch: force the compact-window attention even for a chunk of <= RING_EXTRA rows (the ring path's
+/// comparison at a prompt boundary).
+pub var force_compact = false;
 
 /// Read TF_DS_PROMPT_BATCH (0/1) into prompt_batch (the served env -i passes SERVE_ENV's value).
 pub fn envBatch() bool {
@@ -1263,12 +1266,12 @@ pub fn attention(e: *const Engine, ch: *Chunk, cs: *const Caches, sh: *Shared, l
     // reads them by each row's ring base, as a round reads concurrent streams. WLO masks a ring's keys below the
     // replay floor exactly as the gather path's window starts there. Longer chunks take the gather path (basedChunk).
     const rows_based = batchChunk(ch);
-    const based = basedChunk(ch);
+    const based = basedChunk(ch) and !force_compact;
     // ring mode (a chunk of RING_EXTRA rows or fewer): the rows' keys into the ring first, the attention reads the ring.
     // With replay_floor, not when the window reaches below `floor` (the replay's cut: below it the ring holds the slot's
     // previous request's keys): such a chunk reads by the gather path from the floor, as one large chunk's rows would
     const below = floor > start -| (c.window - 1);
-    const ring_mode = !based and n <= ring_extra and !(replay_floor and below);
+    const ring_mode = !based and !force_compact and n <= ring_extra and !(replay_floor and below);
     const one_split = !based and !ring_mode and n <= tri.decode_rows;
     // attn_in: wq_a and wkv of x, one prompt GEMM each, or one group up to 128 rows
     if (n > 128) {

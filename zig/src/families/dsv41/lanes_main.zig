@@ -235,6 +235,17 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     try m.stream.synchronize();
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_a), m.promptLogits());
     try zeroPart(m, 2 * len);
+    const compact_a = try a.alloc(f32, count);
+    defer a.free(compact_a);
+    dsv41.prompt.prompt_batch = true;
+    dsv41.prompt.force_compact = true;
+    try m.fillBegin(0, 0);
+    _ = try m.fillChunk(ids_a, 0, len, 0, false);
+    try m.stream.synchronize();
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(compact_a), m.promptLogits());
+    dsv41.prompt.force_compact = false;
+    dsv41.prompt.prompt_batch = false;
+    const compact_exact = std.mem.eql(u8, std.mem.sliceAsBytes(ref_a), std.mem.sliceAsBytes(compact_a));
     try m.fillBegin(1, base_b);
     _ = try m.fillChunk(ids_b, 0, len, 0, false);
     try m.stream.synchronize();
@@ -272,7 +283,7 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     }
     sep_ms /= @as(f64, @floatFromInt(rounds));
     mer_ms /= @as(f64, @floatFromInt(rounds));
-    try w.print("{{\"rank\": {d}, \"merge_bench\": {{\"len\": {d}, \"separate_ms\": {d:.3}, \"merged_ms\": {d:.3}, \"speedup\": {d:.3}, \"exact\": {}, \"sync\": {}}}}}\n", .{ rank, len, sep_ms, mer_ms, sep_ms / mer_ms, exact, dsv41.prompt.bench_sync });
+    try w.print("{{\"rank\": {d}, \"merge_bench\": {{\"len\": {d}, \"separate_ms\": {d:.3}, \"merged_ms\": {d:.3}, \"speedup\": {d:.3}, \"exact\": {}, \"sync\": {}, \"compact_exact\": {}}}}}\n", .{ rank, len, sep_ms, mer_ms, sep_ms / mer_ms, exact, dsv41.prompt.bench_sync, compact_exact });
     try w.flush();
     return if (exact) 0 else 1;
 }
