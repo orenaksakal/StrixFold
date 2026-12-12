@@ -482,6 +482,7 @@ pub const Chunk = struct {
     sh_y: u64 = 0, // an edited shared down's rows before their edit (fp32 [cap, D]; zero when no block is edited)
     pm: u64, // fp32 [cap, D]: the MoE partial
     gm: u64, // fp32 [world, cap, D]: its gather (the pending post)
+    hc_g: u64, // fp32 [world, RING_EXTRA, D]: a based segment's compact gathered post (TF_DS_PROMPT_BATCH)
     g_bf16: u64 = 0, // bf16 [world, cap, D]: opt-in TF_DS_COLL_DTYPE=bf16 wire staging for prompt_attn / prompt_moe
     xs: exl3_experts.Scratch,
     // Model._moe_scratch's decode scratch: windows under 64 rows (a prompt's small chunk, every decode round), one for
@@ -577,6 +578,7 @@ pub const Chunk = struct {
         ch.ga = try a.take(e.world * cap * d * 4);
         ch.pm = if (in_place_hip) 0 else try a.take(cap * d * 4);
         ch.gm = try a.take(e.world * cap * d * 4);
+        ch.hc_g = try a.take(e.world * ring_extra * d * 4);
         ch.g_bf16 = if (e.coll_bf16 and two2d(e) == null) try a.take(e.world * cap * d * 2) else 0;
         // Step-local compute scratch (never live across split halves on the single stream)
         ch.x = if (scratch) |o| o.x else try a.take(cap * d * 2);
