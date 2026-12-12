@@ -420,6 +420,7 @@ pub const Model = struct {
         }
         // TF_DS_HC_INLINE, before identity builds the plan text that carries it: the value the rounds run with
         _ = try resolveHcInline();
+        tri_hc.pf_fuse = if (std.c.getenv("TF_DS_PREFILL_HC_FUSE")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else false;
         m.phase_timer = o.phase_timer;
         m.image_rows = o.image_rows;
         m.window_dir = if (std.c.getenv("TF_DS_WINDOW_LOGITS")) |v| std.mem.span(v) else null;

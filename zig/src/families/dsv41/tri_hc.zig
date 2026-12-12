@@ -219,6 +219,23 @@ pub fn hcPrePf(t: Tri, h: u64, fn_w: u64, scale: u64, base: u64, pre_in: u64, no
     return src;
 }
 
+/// TF_DS_PREFILL_HC_FUSE: a prompt site's hcPrePf through _hc_post_only + _hc_fused (one launch for the mixes and
+/// finish) instead of hcMixPf + _hc_finish. Default off; the prompt falls back to hcPrePf.
+pub var pf_fuse = false;
+
+/// hcPrePf's fused form for a prompt site: only a posted site with a sink and hc_dots' width takes it; otherwise the
+/// exact hcPrePf pair. The caller's sink carries the arrival counters (int32 [64], zero) and the main stream.
+pub fn hcPre2Pf(t: Tri, h: u64, fn_w: u64, scale: u64, base: u64, pre_in: u64, norm_w: u64, eps: f32, hc_eps: f32, iters: usize, out: u64, pre_out: u64, post: u64, comb: u64, part: u64, posted: ?Posted, sink: ?Sink, rows: usize, d: usize) !u64 {
+    if (!pf_fuse or posted == null or sink == null or !hcDotsOn(d)) return hcPrePf(t, h, fn_w, scale, base, pre_in, norm_w, eps, hc_eps, iters, out, pre_out, post, comb, part, posted, rows, d);
+    const ps = posted.?;
+    try t.run("_hc_post_only", .{ u(rows), hc_blocks, 1 }, &.{
+        p("X", "*bf16", h),       p("XO", "*bf16", ps.h_out), p("G", "*fp32", ps.gathered), aot.int("RS", @intCast(rows * d)),
+        p("POST", "*fp32", post), p("COMB", "*fp32", comb),
+    }, &.{ ci("WIDE", 4 * d), ci("D", d), ci("KB", 4 * d / hc_blocks), ci("WORLD", ps.world), t.pdlConst() });
+    try fused(t, ps.h_out, fn_w, part, sink.?.cnt, base, scale, pre_in, norm_w, out, pre_out, post, comb, eps, hc_eps, iters, rows, d);
+    return ps.h_out;
+}
+
 // -- conformance with the recorded launches ----------------------------------------------------------------------
 
 const Case = tri.Case;

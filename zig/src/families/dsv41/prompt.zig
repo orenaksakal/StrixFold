@@ -210,6 +210,7 @@ pub const Chunk = struct {
     h_alt: u64, // their second buffer (hc_pre_pf writes the posted streams there)
     x: u64, // bf16 [cap, D]: a block's input rows
     part: u64, // fp32 [cap * HC_BLOCKS * 32]
+    hc_cnt: u64, // int32 [64]: _hc_fused's arrival counters, zero
     pre: u64, // fp32 [cap, hc]: the layer's input pre (the previous layer's FFN pre_out)
     pre_a: u64, // fp32 [cap, hc]
     pre_f: u64, // fp32 [cap, hc]
@@ -374,6 +375,8 @@ pub const Chunk = struct {
         // Step-local compute scratch (never live across split halves on the single stream)
         ch.x = if (scratch) |o| o.x else try a.take(cap * d * 2);
         ch.part = if (scratch) |o| o.part else try a.take(cap * tri_basic.hc_blocks * 32 * 4);
+        ch.hc_cnt = try a.take(64 * 4);
+        try fill(e, ch.hc_cnt, 0, 64 * 4);
         ch.qa = if (scratch) |o| o.qa else try a.take(cap * l0.wq_a.n * 2);
         ch.y = if (scratch) |o| o.y else try a.take(cap * hd * 2);
         ch.qr = if (scratch) |o| o.qr else try a.take(cap * l0.wq_a.n * 2);
@@ -854,7 +857,7 @@ pub fn attnMixes(e: *const Engine, ch: *Chunk, li: usize) !void {
     const lay = e.w.layers[li];
     const c = e.c;
     if (ch.pending) {
-        const src = try tri_hc.hcPrePf(e.t, ch.h, lay.hc_attn[0], lay.hc_attn[1], lay.hc_attn[2], ch.pre, lay.attn_norm, c.eps, c.hc_eps, c.hc_iters, ch.x, ch.pre_a, ch.post, ch.comb, ch.part, .{ .gathered = ch.gm, .world = e.world, .h_out = ch.h_alt }, ch.n, c.hidden);
+        const src = try tri_hc.hcPre2Pf(e.t, ch.h, lay.hc_attn[0], lay.hc_attn[1], lay.hc_attn[2], ch.pre, lay.attn_norm, c.eps, c.hc_eps, c.hc_iters, ch.x, ch.pre_a, ch.post, ch.comb, ch.part, .{ .gathered = ch.gm, .world = e.world, .h_out = ch.h_alt }, .{ .s = e.s, .fork = undefined, .cnt = ch.hc_cnt }, ch.n, c.hidden);
         swapStreams(ch, src);
         ch.pending = false;
     } else {
@@ -1198,7 +1201,7 @@ pub fn gather(e: *const Engine, ch: *const Chunk, src: u64, dst: u64, site: coll
 pub fn ffnMixes(e: *const Engine, ch: *Chunk, li: usize) !void {
     const lay = e.w.layers[li];
     const c = e.c;
-    const src = try tri_hc.hcPrePf(e.t, ch.h, lay.hc_ffn[0], lay.hc_ffn[1], lay.hc_ffn[2], ch.pre_a, lay.ffn_norm, c.eps, c.hc_eps, c.hc_iters, ch.x, ch.pre_f, ch.post, ch.comb, ch.part, .{ .gathered = ch.ga, .world = e.world, .h_out = ch.h_alt }, ch.n, c.hidden);
+    const src = try tri_hc.hcPre2Pf(e.t, ch.h, lay.hc_ffn[0], lay.hc_ffn[1], lay.hc_ffn[2], ch.pre_a, lay.ffn_norm, c.eps, c.hc_eps, c.hc_iters, ch.x, ch.pre_f, ch.post, ch.comb, ch.part, .{ .gathered = ch.ga, .world = e.world, .h_out = ch.h_alt }, .{ .s = e.s, .fork = undefined, .cnt = ch.hc_cnt }, ch.n, c.hidden);
     swapStreams(ch, src);
 }
 
