@@ -1178,7 +1178,6 @@ pub fn attnMixes(e: *const Engine, ch: *Chunk, li: usize) !void {
         const hrow = c.hc * d * 2;
         const prow = c.hc * 4;
         const combrow = c.hc * c.hc * 4;
-        const partrow = tri_basic.hc_blocks * 32 * 4;
         var r0: usize = 0;
         while (r0 < ch.n) {
             const s = ch.rows.segAt(r0);
@@ -1687,6 +1686,7 @@ pub fn gather(e: *const Engine, ch: *const Chunk, src: u64, dst: u64, site: coll
 pub fn ffnMixes(e: *const Engine, ch: *Chunk, li: usize) !void {
     const lay = e.w.layers[li];
     const c = e.c;
+    const partrow = tri_basic.hc_blocks * 32 * 4;
     if (zero_part) try fill(e, ch.part, 0, ch.n * partrow);
     if (basedChunk(ch)) {
         const d = c.hidden;
