@@ -260,6 +260,10 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     const pick_exact = std.mem.eql(u8, std.mem.sliceAsBytes(r_pick), std.mem.sliceAsBytes(m_pick));
     var wts_max: f32 = 0;
     for (r_wts, m_wts) |x, y| wts_max = @max(wts_max, @abs(x - y));
+    var x_max: f32 = 0;
+    for (ref_x, mer_x) |x, y| x_max = @max(x_max, @abs(bf16f(x) - bf16f(y)));
+    var mo_max: f32 = 0;
+    for (ref_mo, mer_mo) |x, y| mo_max = @max(mo_max, @abs(x - y));
     try m.fillBegin(1, base_b);
     _ = try m.fillChunk(ids_b, 0, len, 0, false);
     try m.stream.synchronize();
