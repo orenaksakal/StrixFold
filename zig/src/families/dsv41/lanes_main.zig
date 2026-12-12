@@ -748,7 +748,7 @@ fn mergeIso(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator,
     var moe_o: f32 = 0;
     for (ref_mo, mer_mo) |x, y| moe_o = @max(moe_o, @abs(x - y));
     var moe_p: f32 = 0;
-    for (ref_pk, mer_pk) |x, y| moe_p = @max(moe_p, @floatFromInt(@abs(x - y)));
+    for (ref_pk, mer_pk) |x, y| moe_p = @max(moe_p, @as(f32, @floatFromInt(@abs(x - y))));
     var moe_w: f32 = 0;
     for (ref_wt, mer_wt) |x, y| moe_w = @max(moe_w, @abs(x - y));
     var moe_g: f32 = 0;
