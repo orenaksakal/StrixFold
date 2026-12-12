@@ -59,6 +59,78 @@ fn bf16Of(x: f32) u16 {
 
 /// --hc-test: the aux hcMixPf gate. Two identical-input launches with different stale part contents, then a 16-row
 /// launch whose first 8 rows are the same inputs; compare the outputs' bits.
+
+/// --merge-bench N: two N-token prompts filled separately (the served one-sequence path) and once merged, with the
+/// deterministic Triton HC mix; compares the logits and reports the fill times.
+fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator, rank: u32) !u8 {
+    const e = &m.eng;
+    if (len == 0 or len > e.c.window or 2 * len > m.ch.cap) return error.BadMergeBench;
+    m.aux.hc_mix = null; // the aux hc_mix_pf is not deterministic at these rows
+    dsv41.prompt.zero_part = true;
+    const ids_a = try a.alloc(i32, len);
+    defer a.free(ids_a);
+    const ids_b = try a.alloc(i32, len);
+    defer a.free(ids_b);
+    for (0..len) |i| {
+        ids_a[i] = @intCast(100 + (i * 37) % 5000);
+        ids_b[i] = @intCast(200 + (i * 53) % 5000);
+    }
+    const base_b = (len + 1) / 2 * 2;
+    const count: usize = @as(usize, e.world) * e.w.head.n;
+    const ref_a = try a.alloc(f32, count);
+    defer a.free(ref_a);
+    const ref_b = try a.alloc(f32, count);
+    defer a.free(ref_b);
+    const got_a = try a.alloc(f32, count);
+    defer a.free(got_a);
+    const got_b = try a.alloc(f32, count);
+    defer a.free(got_b);
+
+    // A and B separately (the served path), then merged once, each synchronized
+    dsv41.prompt.prompt_batch = false;
+    try m.fillBegin(0, 0);
+    _ = try m.fillChunk(ids_a, 0, len, 0, false);
+    try m.stream.synchronize();
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_a), m.promptLogits());
+    try m.fillBegin(1, base_b);
+    _ = try m.fillChunk(ids_b, 0, len, 0, false);
+    try m.stream.synchronize();
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_b), m.promptLogits());
+    dsv41.prompt.prompt_batch = true;
+    try m.fillMerged(ids_a, ids_b, 0, 0, 1, base_b);
+    try m.stream.synchronize();
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(got_a), m.ch.head_b);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(got_b), m.ch.head_g);
+    const exact = std.mem.eql(u8, std.mem.sliceAsBytes(ref_a), std.mem.sliceAsBytes(got_a)) and
+        std.mem.eql(u8, std.mem.sliceAsBytes(ref_b), std.mem.sliceAsBytes(got_b));
+
+    var sep_ms: f64 = 0;
+    var mer_ms: f64 = 0;
+    const rounds = 3;
+    for (0..rounds) |_| {
+        dsv41.prompt.prompt_batch = false;
+        const t0 = std.Io.Timestamp.now(m.io, .awake);
+        try m.fillBegin(0, 0);
+        _ = try m.fillChunk(ids_a, 0, len, 0, false);
+        try m.fillBegin(1, base_b);
+        _ = try m.fillChunk(ids_b, 0, len, 0, false);
+        try m.stream.synchronize();
+        const t1 = std.Io.Timestamp.now(m.io, .awake);
+        dsv41.prompt.prompt_batch = true;
+        const t2 = std.Io.Timestamp.now(m.io, .awake);
+        try m.fillMerged(ids_a, ids_b, 0, 0, 1, base_b);
+        try m.stream.synchronize();
+        const t3 = std.Io.Timestamp.now(m.io, .awake);
+        sep_ms += @as(f64, @floatFromInt(t0.durationTo(t1).nanoseconds)) / 1e6;
+        mer_ms += @as(f64, @floatFromInt(t2.durationTo(t3).nanoseconds)) / 1e6;
+    }
+    sep_ms /= @as(f64, @floatFromInt(rounds));
+    mer_ms /= @as(f64, @floatFromInt(rounds));
+    try w.print("{{\"rank\": {d}, \"merge_bench\": {{\"len\": {d}, \"separate_ms\": {d:.3}, \"merged_ms\": {d:.3}, \"speedup\": {d:.3}, \"exact\": {}}}}}\n", .{ rank, len, sep_ms, mer_ms, sep_ms / mer_ms, exact });
+    try w.flush();
+    return if (exact) 0 else 1;
+}
+
 fn hcTest(m: *dsv41.model.Model, w: anytype, a: std.mem.Allocator, rank: u32) !u8 {
     const e = &m.eng;
     if (std.c.getenv("TF_DS_HC_TRITON") != null) m.aux.hc_mix = null; // force the Triton _hc_mix_pf
@@ -603,6 +675,7 @@ pub fn main(init: std.process.Init) !u8 {
     var fix_k: ?usize = null; // --fix-k K: every drafted stream verifies K drafts a round (a cost measurement)
     var merge_test: ?usize = null; // --merge-test N: two N-token prompts, separate vs merged, then exit
     var hc_test = false; // --hc-test 1: the aux hcMixPf same-input/row-count gate
+    var merge_bench: ?usize = null; // --merge-bench N: separate vs merged N-token prompts, timed
     var ai: usize = 8;
     while (ai + 1 < args.len) : (ai += 2) {
         const key = args[ai];
@@ -645,6 +718,8 @@ pub fn main(init: std.process.Init) !u8 {
             merge_test = try std.fmt.parseInt(usize, val, 10);
         } else if (std.mem.eql(u8, key, "--hc-test")) {
             hc_test = !std.mem.eql(u8, val, "0");
+        } else if (std.mem.eql(u8, key, "--merge-bench")) {
+            merge_bench = try std.fmt.parseInt(usize, val, 10);
         } else if (std.mem.eql(u8, key, "--rdma")) {
             o.rdma_devices = val;
         } else if (std.mem.eql(u8, key, "--profile")) {
@@ -696,6 +771,15 @@ pub fn main(init: std.process.Init) !u8 {
     // engram_aio (rank-local: --side, --aio; engram_aio only with the Engram tables)
     try w.print("{{\"rank\": {d}, \"loaded_s\": {d:.1}, \"pool\": {d}, \"context\": {d}, \"drafts\": {}, \"arena_used\": {d}, \"arena_reserved\": {d}, \"replay_floor\": {}, \"side\": {}, \"engram_aio\": {}}}\n", .{ o.rank, seconds(t0, io), o.pool, m.context_cap, m.drafting(), m.arena.used, m.arena.reserved, dsv41.prompt.replay_floor, o.side, m.aio != null });
     try w.flush();
+
+    if (merge_bench) |len| {
+        const code = mergeBench(m, len, w, a, o.rank) catch |err| {
+            try w.print("{{\"rank\": {d}, \"merge_bench_error\": \"{s}\"}}\n", .{ o.rank, @errorName(err) });
+            try w.flush();
+            std.c._exit(1);
+        };
+        std.c._exit(code);
+    }
 
     if (hc_test) {
         const code = hcTest(m, w, a, o.rank) catch |err| {
