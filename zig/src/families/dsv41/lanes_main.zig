@@ -163,6 +163,27 @@ fn hcTest(m: *dsv41.model.Model, w: anytype, a: std.mem.Allocator, rank: u32) !u
         std.mem.eql(u8, std.mem.sliceAsBytes(r_q), std.mem.sliceAsBytes(t_q)) and
         std.mem.eql(u8, std.mem.sliceAsBytes(r_s), std.mem.sliceAsBytes(t_s)) and
         std.mem.eql(u8, std.mem.sliceAsBytes(r_c), std.mem.sliceAsBytes(t_c));
+    // third launch, same inputs and the same initial part as the first
+    const rA3 = try dev.take(m, rows * nb * 32 * 4);
+    try dsv41.prompt.upload(e, rA3, part0.ptr, rows * nb * 32 * 4);
+    _ = try dsv41.tri_hc.hcPrePf(e.t, hA, lay.hc_attn[0], lay.hc_attn[1], lay.hc_attn[2], pA, lay.attn_norm, c.eps, c.hc_eps, c.hc_iters, oA, qA, sA, cA, rA3, .{ .gathered = gA, .world = world, .h_out = xA }, rows, d);
+    try e.s.synchronize();
+    const v_o = try a.alloc(u16, rows * d);
+    defer a.free(v_o);
+    const v_q = try a.alloc(f32, rows * hc);
+    defer a.free(v_q);
+    const v_s = try a.alloc(f32, rows * hc);
+    defer a.free(v_s);
+    const v_c = try a.alloc(f32, rows * hc * hc);
+    defer a.free(v_c);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(v_o), oA);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(v_q), qA);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(v_s), sA);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(v_c), cA);
+    const same_part = std.mem.eql(u8, std.mem.sliceAsBytes(r_o), std.mem.sliceAsBytes(v_o)) and
+        std.mem.eql(u8, std.mem.sliceAsBytes(r_q), std.mem.sliceAsBytes(v_q)) and
+        std.mem.eql(u8, std.mem.sliceAsBytes(r_s), std.mem.sliceAsBytes(v_s)) and
+        std.mem.eql(u8, std.mem.sliceAsBytes(r_c), std.mem.sliceAsBytes(v_c));
     // 16-row launch, first 8 rows' inputs identical
     try dsv41.prompt.upload(e, rB, part0.ptr, rows * nb * 32 * 4);
     _ = try dsv41.tri_hc.hcPrePf(e.t, hB, lay.hc_attn[0], lay.hc_attn[1], lay.hc_attn[2], pB, lay.attn_norm, c.eps, c.hc_eps, c.hc_iters, oB, qB, sB, cB, rB, .{ .gathered = gB, .world = world, .h_out = xB }, big, d);
@@ -187,7 +208,7 @@ fn hcTest(m: *dsv41.model.Model, w: anytype, a: std.mem.Allocator, rank: u32) !u
     for (r_s, t_s) |x, y| pd = @max(pd, @abs(x - y));
     var bd: f32 = 0;
     for (r_s, u_s[0 .. rows * hc]) |x, y| bd = @max(bd, @abs(x - y));
-    try w.print("{{\"rank\": {d}, \"hc_test\": {{\"same_exact\": {}, \"rows_exact\": {}, \"post_same_diff\": {d:.9}, \"post_rows_diff\": {d:.9}}}}}\n", .{ rank, same, rows_ok, pd, bd });
+    try w.print("{{\"rank\": {d}, \"hc_test\": {{\"same_exact\": {}, \"rows_exact\": {}, \"post_same_diff\": {d:.9}, \"post_rows_diff\": {d:.9}, \"same_part\": {}}}}}\n", .{ rank, same, rows_ok, pd, bd, same_part });
     try w.flush();
     return if (same and rows_ok) 0 else 1;
 }
