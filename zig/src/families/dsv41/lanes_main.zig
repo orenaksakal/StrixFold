@@ -67,6 +67,7 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     if (len == 0 or len > e.c.window or 2 * len > m.ch.cap) return error.BadMergeBench;
     m.aux.hc_mix = null; // the aux hc_mix_pf is not deterministic at these rows
     dsv41.prompt.zero_part = true;
+    dsv41.prompt.skip_engram = std.c.getenv("TF_DS_MERGE_NO_ENGRAM") != null;
     const ids_a = try a.alloc(i32, len);
     defer a.free(ids_a);
     const ids_b = try a.alloc(i32, len);
