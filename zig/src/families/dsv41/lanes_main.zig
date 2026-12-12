@@ -228,16 +228,6 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     defer a.free(got_b);
 
     // A and B separately (the served path), then merged once, each synchronized
-    dsv41.prompt.prompt_batch = false;
-    try zeroPart(m, 2 * len);
-    dsv41.prompt.stage_route = &sr_a;
-    try m.fillBegin(0, 0);
-    _ = try m.fillChunk(ids_a, 0, len, 0, false);
-    try m.stream.synchronize();
-    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_a), m.promptLogits());
-    try zeroPart(m, 2 * len);
-    const compact_a = try a.alloc(f32, count);
-    defer a.free(compact_a);
     const r_pick = try a.alloc(i32, e.slots());
     defer a.free(r_pick);
     const m_pick = try a.alloc(i32, e.slots());
@@ -248,6 +238,16 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     defer a.free(m_wts);
     var sr_a = dsv41.prompt.StageRoute{ .layer = 0, .row = len - 1, .pick = r_pick, .wts = r_wts };
     var sr_m = dsv41.prompt.StageRoute{ .layer = 0, .row = len - 1, .pick = m_pick, .wts = m_wts };
+    dsv41.prompt.prompt_batch = false;
+    try zeroPart(m, 2 * len);
+    dsv41.prompt.stage_route = &sr_a;
+    try m.fillBegin(0, 0);
+    _ = try m.fillChunk(ids_a, 0, len, 0, false);
+    try m.stream.synchronize();
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_a), m.promptLogits());
+    try zeroPart(m, 2 * len);
+    const compact_a = try a.alloc(f32, count);
+    defer a.free(compact_a);
     dsv41.prompt.prompt_batch = true;
     dsv41.prompt.force_compact = true;
     try m.fillBegin(0, 0);
