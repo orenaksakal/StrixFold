@@ -1197,6 +1197,7 @@ pub const Model = struct {
             try prompt.attention(e, &m.ch, &m.caches, &shared, li, m.rings[li], 0, false);
             try prompt.stageAttn(e, &m.ch, li);
             try prompt.gather(e, &m.ch, m.ch.attnOut(e), m.ch.ga, .at(.prompt_attn, li));
+        try prompt.stageGather(e, &m.ch, li);
             try prompt.ffnMixes(e, &m.ch, li);
             try prompt.moe(e, &m.ch, li);
             try prompt.gather(e, &m.ch, m.ch.moeOut(e), m.ch.gm, .at(.prompt_moe, li));
@@ -1304,6 +1305,7 @@ pub const Model = struct {
             try prompt.stageAttn(e, ch, li);
             if (pt) |t| try t.mark(m.stream, .attn);
             try prompt.gather(e, ch, ch.attnOut(e), ch.ga, .at(.prompt_attn, li));
+            try prompt.stageGather(e, ch, li);
             if (pt) |t| try t.mark(m.stream, .gather_a);
             try prompt.ffnMixes(e, ch, li);
             if (pt) |t| try t.mark(m.stream, .mix_ffn);

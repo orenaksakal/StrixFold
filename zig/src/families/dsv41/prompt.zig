@@ -2365,6 +2365,18 @@ pub const Trace = struct { row: usize, buf: []u16, at: usize = 0 };
 /// A test-only one-layer attention output trace (the merge gate): row `row` of layer `layer`'s fp32 partial.
 pub const StageAttn = struct { layer: usize, row: usize, out: []f32 };
 pub var stage_attn: ?*StageAttn = null;
+pub const StageGather = struct { layer: usize, row: usize, out: []f32 };
+pub var stage_gather: ?*StageGather = null;
+pub fn stageGather(e: *const Engine, ch: *const Chunk, li: usize) !void {
+    const s = stage_gather orelse return;
+    if (s.layer != li) return;
+    const d = e.c.hidden;
+    if (s.out.len < e.world * d) return error.TraceFull;
+    try e.s.synchronize();
+    for (0..e.world) |q| try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.out[q * d ..][0..d]), ch.ga + (q * ch.n + s.row) * d * 4);
+    try e.s.synchronize();
+}
+
 pub fn stageAttn(e: *const Engine, ch: *const Chunk, li: usize) !void {
     const s = stage_attn orelse return;
     if (s.layer != li) return;
