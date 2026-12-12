@@ -90,15 +90,18 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
 
     // A and B separately (the served path), then merged once, each synchronized
     dsv41.prompt.prompt_batch = false;
+    try zeroPart(m, 2 * len);
     try m.fillBegin(0, 0);
     _ = try m.fillChunk(ids_a, 0, len, 0, false);
     try m.stream.synchronize();
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_a), m.promptLogits());
+    try zeroPart(m, 2 * len);
     try m.fillBegin(1, base_b);
     _ = try m.fillChunk(ids_b, 0, len, 0, false);
     try m.stream.synchronize();
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_b), m.promptLogits());
     dsv41.prompt.prompt_batch = true;
+    try zeroPart(m, 2 * len);
     try m.fillMerged(ids_a, ids_b, 0, 0, 1, base_b);
     try m.stream.synchronize();
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(got_a), m.ch.head_b);
@@ -111,6 +114,7 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     const rounds = 3;
     for (0..rounds) |_| {
         dsv41.prompt.prompt_batch = false;
+        try zeroPart(m, 2 * len);
         const t0 = std.Io.Timestamp.now(m.io, .awake);
         try m.fillBegin(0, 0);
         _ = try m.fillChunk(ids_a, 0, len, 0, false);
@@ -120,6 +124,7 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
         const t1 = std.Io.Timestamp.now(m.io, .awake);
         dsv41.prompt.prompt_batch = true;
         const t2 = std.Io.Timestamp.now(m.io, .awake);
+        try zeroPart(m, 2 * len);
         try m.fillMerged(ids_a, ids_b, 0, 0, 1, base_b);
         try m.stream.synchronize();
         const t3 = std.Io.Timestamp.now(m.io, .awake);
