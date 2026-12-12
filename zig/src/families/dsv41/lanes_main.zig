@@ -307,8 +307,8 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     defer a.free(ref_pp);
     const mer_pp = try a.alloc(f32, hc);
     defer a.free(mer_pp);
-    var spr_a = dsv41.prompt.StagePre{ .row = len - 1, .h = ref_hp, .pre = ref_pp };
-    var spr_m = dsv41.prompt.StagePre{ .row = len - 1, .h = mer_hp, .pre = mer_pp };
+    var spr_a = dsv41.prompt.StagePre{ .layer = 0, .row = len - 1, .h = ref_hp, .pre = ref_pp };
+    var spr_m = dsv41.prompt.StagePre{ .layer = 0, .row = len - 1, .h = mer_hp, .pre = mer_pp };
     var g_a = dsv41.prompt.StageGather{ .layer = 0, .row = len - 1, .out = ref_ga };
     var g_m = dsv41.prompt.StageGather{ .layer = 0, .row = len - 1, .out = mer_ga };
     dsv41.prompt.prompt_batch = false;

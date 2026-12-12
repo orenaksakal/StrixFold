@@ -1189,7 +1189,7 @@ pub fn attnMixes(e: *const Engine, ch: *Chunk, li: usize) !void {
         var r0: usize = 0;
         while (r0 < ch.n) {
             const s = ch.rows.segAt(r0);
-            if (r0 == 0) try stagePre(e, ch);
+            if (r0 == 0) try stagePre(e, ch, li);
             if (ch.pending) {
                 const g = try hcCompact(e, ch, ch.gm, r0, s.n);
                 _ = try tri_hc.hcPrePf(e.t, ch.h + r0 * hrow, lay.hc_attn[0], lay.hc_attn[1], lay.hc_attn[2], ch.pre + r0 * prow, lay.attn_norm, c.eps, c.hc_eps, c.hc_iters, ch.x + r0 * d * 2, ch.pre_a + r0 * prow, ch.post + r0 * prow, ch.comb + r0 * combrow, ch.part + r0 * partrow, .{ .gathered = g, .world = e.world, .h_out = ch.h_alt + r0 * hrow }, s.n, d);
@@ -1204,7 +1204,7 @@ pub fn attnMixes(e: *const Engine, ch: *Chunk, li: usize) !void {
         }
         return;
     }
-    try stagePre(e, ch);
+    try stagePre(e, ch, li);
     if (ch.pending) {
         const src = try tri_hc.hcPrePf(e.t, ch.h, lay.hc_attn[0], lay.hc_attn[1], lay.hc_attn[2], ch.pre, lay.attn_norm, c.eps, c.hc_eps, c.hc_iters, ch.x, ch.pre_a, ch.post, ch.comb, ch.part, .{ .gathered = ch.gm, .world = e.world, .h_out = ch.h_alt }, ch.n, c.hidden);
         swapStreams(ch, src);
@@ -2451,10 +2451,11 @@ pub fn stageGm(e: *const Engine, ch: *const Chunk, li: usize) !void {
     try e.s.synchronize();
 }
 
-pub const StagePre = struct { row: usize, h: []u16, pre: []f32 };
+pub const StagePre = struct { layer: usize, row: usize, h: []u16, pre: []f32 };
 pub var stage_pre: ?*StagePre = null;
-pub fn stagePre(e: *const Engine, ch: *const Chunk) !void {
+pub fn stagePre(e: *const Engine, ch: *const Chunk, li: usize) !void {
     const s = stage_pre orelse return;
+    if (li != s.layer) return;
     const hc = e.c.hc;
     const d = e.c.hidden;
     if (s.h.len < hc * d or s.pre.len < hc) return error.TraceFull;
