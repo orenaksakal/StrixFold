@@ -583,6 +583,14 @@ fn mergeIso(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator,
     defer a.free(ref_o);
     const mer_o = try a.alloc(f32, hc * hc);
     defer a.free(mer_o);
+    const ref_ao = try a.alloc(f32, d);
+    defer a.free(ref_ao);
+    const mer_ao = try a.alloc(f32, d);
+    defer a.free(mer_ao);
+    const ref_ga = try a.alloc(f32, @as(usize, e.world) * d);
+    defer a.free(ref_ga);
+    const mer_ga = try a.alloc(f32, @as(usize, e.world) * d);
+    defer a.free(mer_ga);
     // reference A: begin (flag off path) then one attnMixes at layer 0
     dsv41.prompt.prompt_batch = false;
     dsv41.prompt.zero_part = true;
@@ -601,6 +609,13 @@ fn mergeIso(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator,
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_q), m.ch.pre_a + (n - 1) * hc * 4);
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_s), m.ch.post + (n - 1) * hc * 4);
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_o), m.ch.comb + (n - 1) * hc * hc * 4);
+    var sh_ref: dsv41.prompt.Shared = .{};
+    try dsv41.prompt.attention(e, &m.ch, &m.view, &sh_ref, 0, m.ring_view[0], 0, false);
+    try m.stream.synchronize();
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_ao), m.ch.attnOut(e) + (n - 1) * d * 4);
+    try dsv41.prompt.gather(e, &m.ch, m.ch.attnOut(e), m.ch.ga, .at(.prompt_attn, 0));
+    try m.stream.synchronize();
+    for (0..e.world) |q| try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_ga[q * d ..][0..d]), m.ch.ga + (q * n + n - 1) * d * 4);
     // merged A/B: same A row, one attnMixes at layer 0
     dsv41.prompt.prompt_batch = true;
     try m.fillBegin(0, 0);
@@ -617,6 +632,18 @@ fn mergeIso(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator,
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_q), m.ch.pre_a + (n - 1) * hc * 4);
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_s), m.ch.post + (n - 1) * hc * 4);
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_o), m.ch.comb + (n - 1) * hc * hc * 4);
+    var sh_m: dsv41.prompt.Shared = .{};
+    var v = m.ch;
+    v.n = n;
+    v.start = 0;
+    v.ga = m.ch.hc_g;
+    try dsv41.prompt.attention(e, &v, &m.view, &sh_m, 0, m.ring_view[0], 0, false);
+    try m.stream.synchronize();
+    const rank: usize = @intCast(e.comm.rank);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_ao), m.ch.hc_g + (rank * n + n - 1) * d * 4);
+    try dsv41.prompt.gather(e, &v, v.attnOut(e), m.ch.hc_g, .at(.prompt_attn, 0));
+    try m.stream.synchronize();
+    for (0..e.world) |q| try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_ga[q * d ..][0..d]), m.ch.hc_g + (q * n + n - 1) * d * 4);
     var in_h: f32 = 0;
     for (ref_h, mer_h) |x, y| in_h = @max(in_h, @abs(bf16f(x) - bf16f(y)));
     var in_p: f32 = 0;
@@ -631,8 +658,12 @@ fn mergeIso(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator,
     for (ref_s, mer_s) |x, y| out_s = @max(out_s, @abs(x - y));
     var out_o: f32 = 0;
     for (ref_o, mer_o) |x, y| out_o = @max(out_o, @abs(x - y));
-    const exact = ref_id[0] == mer_id[0] and in_h == 0 and in_p == 0 and in_pt == 0 and out_x == 0 and out_q == 0 and out_s == 0 and out_o == 0;
-    try w.print("{{\"rank\": {d}, \"merge_iso\": {{\"len\": {d}, \"ref_id\": {d}, \"mer_id\": {d}, \"in_h\": {d:.9}, \"in_pre\": {d:.9}, \"in_part\": {d:.9}, \"out_x\": {d:.9}, \"out_prea\": {d:.9}, \"out_post\": {d:.9}, \"out_comb\": {d:.9}, \"exact\": {}}}}}\n", .{ rank, len, ref_id[0], mer_id[0], in_h, in_p, in_pt, out_x, out_q, out_s, out_o, exact });
+    var attn_p: f32 = 0;
+    for (ref_ao, mer_ao) |x, y| attn_p = @max(attn_p, @abs(x - y));
+    var attn_g: f32 = 0;
+    for (ref_ga, mer_ga) |x, y| attn_g = @max(attn_g, @abs(x - y));
+    const exact = ref_id[0] == mer_id[0] and in_h == 0 and in_p == 0 and in_pt == 0 and out_x == 0 and out_q == 0 and out_s == 0 and out_o == 0 and attn_p == 0 and attn_g == 0;
+    try w.print("{{\"rank\": {d}, \"merge_iso\": {{\"len\": {d}, \"ref_id\": {d}, \"mer_id\": {d}, \"in_h\": {d:.9}, \"in_pre\": {d:.9}, \"in_part\": {d:.9}, \"out_x\": {d:.9}, \"out_prea\": {d:.9}, \"out_post\": {d:.9}, \"out_comb\": {d:.9}, \"attn_part\": {d:.9}, \"attn_gather\": {d:.9}, \"exact\": {}}}}}\n", .{ rank, len, ref_id[0], mer_id[0], in_h, in_p, in_pt, out_x, out_q, out_s, out_o, attn_p, attn_g, exact });
     try w.flush();
     return if (exact) 0 else 1;
 }
