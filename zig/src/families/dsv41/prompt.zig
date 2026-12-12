@@ -1216,7 +1216,7 @@ pub fn attention(e: *const Engine, ch: *Chunk, cs: *const Caches, sh: *Shared, l
     // previous request's keys): such a chunk reads by the gather path from the floor, as one large chunk's rows would
     const below = floor > start -| (c.window - 1);
     const ring_mode = !based and n <= ring_extra and !(replay_floor and below);
-    const one_split = !ring_mode and n <= tri.decode_rows;
+    const one_split = !based and !ring_mode and n <= tri.decode_rows;
     // attn_in: wq_a and wkv of x, one prompt GEMM each, or one group up to 128 rows
     if (n > 128) {
         try mm(e, ch, lay.wq_a, ch.x, c.hidden, ch.qa, .bf16, lay.wq_a.n);
