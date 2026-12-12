@@ -68,6 +68,7 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     m.aux.hc_mix = null; // the aux hc_mix_pf is not deterministic at these rows
     dsv41.prompt.zero_part = true;
     dsv41.prompt.skip_engram = std.c.getenv("TF_DS_MERGE_NO_ENGRAM") != null;
+    dsv41.prompt.bench_sync = if (std.c.getenv("TF_DS_BENCH_SYNC")) |v| std.fmt.parseInt(u8, std.mem.span(v), 10) catch 0 else 0;
     const ids_a = try a.alloc(i32, len);
     defer a.free(ids_a);
     const ids_b = try a.alloc(i32, len);
