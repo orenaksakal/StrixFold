@@ -1197,11 +1197,68 @@ pub const Model = struct {
             try prompt.attnMixes(e, &m.ch, li);
             try prompt.stageH20(e, &m.ch, li);
             try prompt.stageState(e, &m.ch, li);
-            try prompt.attention(e, &m.ch, &m.caches, &shared, li, m.rings[li], 0, false);
-            try prompt.stageAttn(e, &m.ch, li);
+            // a merged chunk whose segments are each <= RING_EXTRA rows: each segment's attention through the served
+            // ring path (its own cache view and ring), then a compact gather copied into the merged ga. A longer
+            // segment keeps the whole-chunk compact-window path.
+            const ring_segs = blk: {
+                if (!prompt.batchChunk(&m.ch) or prompt.basedChunk(&m.ch)) break :blk false;
+                var rr: usize = 0;
+                while (rr < n) {
+                    const sg = m.ch.rows.segAt(rr);
+                    if (sg.n > prompt.ring_extra) break :blk false;
+                    rr += sg.n;
+                }
+                break :blk true;
+            };
+            if (ring_segs) {
+                const lay = e.w.layers[li];
+                const hl = e.heads();
+                const ih = c.index_heads;
+                const id = c.index_head_dim;
+                var rr: usize = 0;
+                while (rr < n) {
+                    const sg = m.ch.rows.segAt(rr);
+                    var v = m.ch;
+                    v.n = sg.n;
+                    v.start = @intCast(sg.pos);
+                    v.x = m.ch.x + rr * c.hidden * 2;
+                    v.qa = m.ch.qa + rr * lay.wq_a.n * 2;
+                    v.y = m.ch.y + rr * c.head_dim * 2;
+                    v.qr = m.ch.qr + rr * lay.wq_a.n * 2;
+                    v.q = m.ch.q + rr * hl * c.head_dim * 2;
+                    v.o = m.ch.o + rr * hl * c.head_dim * 2;
+                    v.u = m.ch.u + rr * lay.groups * lay.wo_a[0].n * 2;
+                    v.pa = if (m.ch.pa != 0) m.ch.pa + rr * c.hidden * 4 else 0;
+                    v.ga = m.ch.hc_g;
+                    v.pos = m.ch.pos + rr * 8;
+                    v.neg = m.ch.neg + rr * 8;
+                    v.vis = m.ch.vis + rr * 8;
+                    v.cidx = m.ch.cidx + rr * c.index_topk * 8;
+                    v.cidxp = m.ch.cidxp + rr * (c.index_topk + 16) * 8;
+                    v.wl = m.ch.wl + rr * ih * 4;
+                    v.iw = m.ch.iw + rr * ih * 2;
+                    v.iq = m.ch.iq + rr * ih * id * 2;
+                    v.iq4 = m.ch.iq4 + rr * ih * id * 2;
+                    v.kvc = m.ch.kvc + rr * c.head_dim * 4;
+                    v.scc = m.ch.scc + rr * c.head_dim * 4;
+                    v.lat = m.ch.lat + rr * c.head_dim * 2;
+                    v.lat2 = m.ch.lat2 + rr * c.head_dim * 2;
+                    v.ik = m.ch.ik + rr * id * 2;
+                    const slot: usize = @intCast(sg.slot);
+                    var cs_v = try m.caches.view(e, slot, @intCast(sg.base));
+                    try prompt.attention(e, &v, &cs_v, &shared, li, m.rings[li] + slot * e.ringBytes(), 0, false);
+                    try prompt.gather(e, &v, v.attnOut(e), m.ch.hc_g, .at(.prompt_attn, li));
+                    for (0..e.world) |q| try gpu.copyD2DAsync(m.ctx.d, m.stream.handle, m.ch.ga + (q * n + rr) * c.hidden * 4, m.ch.hc_g + q * sg.n * c.hidden * 4, sg.n * c.hidden * 4);
+                    rr += sg.n;
+                }
+            } else {
+                try prompt.attention(e, &m.ch, &m.caches, &shared, li, m.rings[li], 0, false);
+                try prompt.stageAttn(e, &m.ch, li);
+                if (prompt.bench_sync >= 2) try m.stream.synchronize();
+                try prompt.gather(e, &m.ch, m.ch.attnOut(e), m.ch.ga, .at(.prompt_attn, li));
+                try prompt.stageGather(e, &m.ch, li);
+            }
             if (prompt.bench_sync >= 2) try m.stream.synchronize();
-            try prompt.gather(e, &m.ch, m.ch.attnOut(e), m.ch.ga, .at(.prompt_attn, li));
-            try prompt.stageGather(e, &m.ch, li);
             try prompt.ffnMixes(e, &m.ch, li);
             try prompt.stageFfnX(e, &m.ch, li);
             if (prompt.bench_sync >= 5) try m.stream.synchronize();
