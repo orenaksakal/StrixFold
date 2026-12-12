@@ -2421,7 +2421,7 @@ pub const Trace = struct { row: usize, buf: []u16, at: usize = 0 };
 /// A test-only one-layer attention output trace (the merge gate): row `row` of layer `layer`'s fp32 partial.
 pub const StageAttn = struct { layer: usize, row: usize, out: []f32 };
 pub var stage_attn: ?*StageAttn = null;
-pub const StageState = struct { layer: usize, row: usize, pre: []f32, prea: []f32, post: []f32, comb: []f32, pre19: []f32 };
+pub const StageState = struct { layer: usize, row: usize, pre: []f32, prea: []f32, post: []f32, comb: []f32, part: []f32, pre19: []f32, post19: []f32, post19_done: bool = false };
 pub var stage_state: ?*StageState = null;
 pub fn stageState(e: *const Engine, ch: *const Chunk, li: usize) !void {
     const s = stage_state orelse return;
@@ -2433,11 +2433,16 @@ pub fn stageState(e: *const Engine, ch: *const Chunk, li: usize) !void {
         try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.prea[0..hc]), ch.pre_a + s.row * hc * 4);
         try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.post[0..hc]), ch.post + s.row * hc * 4);
         try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.comb[0..hc * hc]), ch.comb + s.row * hc * hc * 4);
+        if (s.part.len >= tri_basic.hc_blocks * 32) try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.part[0 .. tri_basic.hc_blocks * 32]), ch.part + s.row * tri_basic.hc_blocks * 32 * 4);
         try e.s.synchronize();
     } else if (li == s.layer - 1) {
         if (s.pre19.len < hc) return error.TraceFull;
         try e.s.synchronize();
         try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.pre19[0..hc]), ch.pre_f + s.row * hc * 4);
+        if (!s.post19_done and s.post19.len >= hc) {
+            try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.post19[0..hc]), ch.post + s.row * hc * 4);
+            s.post19_done = true;
+        }
         try e.s.synchronize();
     }
 }
