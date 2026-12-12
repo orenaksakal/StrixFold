@@ -65,7 +65,28 @@ fn bf16Of(x: f32) u16 {
 fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator, rank: u32) !u8 {
     const e = &m.eng;
     if (len == 0 or len > e.c.window or 2 * len > m.ch.cap) return error.BadMergeBench;
-    m.aux.hc_mix = null; // the aux hc_mix_pf is not deterministic at these rows
+    // aux audit: none = every aux kernel falls back to Triton; hc/attn/index/gate/rope/route = that one aux only;
+    // all = the served set; the default keeps only hc_mix on Triton (the known nondeterministic one)
+    const saved_aux = m.aux;
+    const aux_env = std.c.getenv("TF_DS_BENCH_AUX") orelse "hc";
+    const aux_sel = std.mem.span(aux_env);
+    m.aux = .{};
+    if (std.mem.eql(u8, aux_sel, "all")) {
+        m.aux = saved_aux;
+    } else if (std.mem.eql(u8, aux_sel, "hc")) {
+        m.aux.hc_mix = saved_aux.hc_mix;
+    } else if (std.mem.eql(u8, aux_sel, "attn")) {
+        m.aux.attn = saved_aux.attn;
+    } else if (std.mem.eql(u8, aux_sel, "index")) {
+        m.aux.index = saved_aux.index;
+    } else if (std.mem.eql(u8, aux_sel, "gate")) {
+        m.aux.gate = saved_aux.gate;
+        m.aux.gate32 = saved_aux.gate32;
+    } else if (std.mem.eql(u8, aux_sel, "rope")) {
+        m.aux.rope = saved_aux.rope;
+    } else if (std.mem.eql(u8, aux_sel, "route")) {
+        m.aux.route_parts = saved_aux.route_parts;
+    }
     dsv41.prompt.zero_part = true;
     dsv41.prompt.skip_engram = std.c.getenv("TF_DS_MERGE_NO_ENGRAM") != null;
     dsv41.prompt.bench_sync = if (std.c.getenv("TF_DS_BENCH_SYNC")) |v| std.fmt.parseInt(u8, std.mem.span(v), 10) catch 0 else 0;
