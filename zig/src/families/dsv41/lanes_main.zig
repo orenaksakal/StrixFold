@@ -696,7 +696,7 @@ fn mergeIso(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator,
     try dsv41.prompt.gather(e, &m.ch, m.ch.moeOut(e), m.ch.gm, .at(.prompt_moe, 0));
     try m.stream.synchronize();
     for (0..e.world) |q| try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_mg[q * d ..][0..d]), m.ch.gm + (q * n + n - 1) * d * 4);
-    try dsv41.prompt.endLayer(&m.ch);
+    dsv41.prompt.endLayer(&m.ch);
     try m.stream.synchronize();
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_l1h), m.ch.h + (n - 1) * hcd * 2);
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_l1p), m.ch.pre + (n - 1) * hc * 4);
@@ -758,7 +758,7 @@ fn mergeIso(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator,
     for (0..e.world) |q| try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_mg[q * d ..][0..d]), m.ch.hc_g + (q * n + n - 1) * d * 4);
     for (0..e.world) |q| try gpu.copyD2DAsync(m.ctx.d, m.stream.handle, m.ch.gm + (q * 2 * n) * d * 4, m.ch.hc_g + q * n * d * 4, n * d * 4);
     try m.stream.synchronize();
-    try dsv41.prompt.endLayer(&m.ch);
+    dsv41.prompt.endLayer(&m.ch);
     try m.stream.synchronize();
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_l1h), m.ch.h + (n - 1) * hcd * 2);
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_l1p), m.ch.pre + (n - 1) * hc * 4);
