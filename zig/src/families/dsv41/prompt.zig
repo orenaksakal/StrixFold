@@ -2440,7 +2440,10 @@ pub fn stageGm(e: *const Engine, ch: *const Chunk, li: usize) !void {
     const s = stage_gm orelse return;
     if (li != s.layer) return;
     const d = e.c.hidden;
-    if (s.out.len < e.world * d) return error.TraceFull;
+    if (s.out.len < e.world * d) {
+        std.debug.print("TraceFull {s}\n", .{@src().fn_name});
+        return error.TraceFull;
+    }
     try e.s.synchronize();
     for (0..e.world) |q| try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.out[q * d ..][0..d]), ch.gm + (q * ch.n + s.row) * d * 4);
     try e.s.synchronize();
@@ -2452,7 +2455,10 @@ pub fn stageX(e: *const Engine, ch: *const Chunk, li: usize) !void {
     const s = stage_x orelse return;
     if (li != s.layer) return;
     const d = e.c.hidden;
-    if (s.out.len < d) return error.TraceFull;
+    if (s.out.len < d) {
+        std.debug.print("TraceFull {s}\n", .{@src().fn_name});
+        return error.TraceFull;
+    }
     try e.s.synchronize();
     try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.out[0..d]), ch.x + s.row * d * 2);
     try e.s.synchronize();
@@ -2464,7 +2470,10 @@ pub fn stageRoute(e: *const Engine, ch: *const Chunk, li: usize) !void {
     const s = stage_route orelse return;
     if (li != s.layer) return;
     const sl = e.slots();
-    if (s.pick.len < sl or s.wts.len < sl) return error.TraceFull;
+    if (s.pick.len < sl or s.wts.len < sl) {
+        std.debug.print("TraceFull {s}\n", .{@src().fn_name});
+        return error.TraceFull;
+    }
     try e.s.synchronize();
     try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.pick[0..sl]), ch.pick + s.row * sl * 4);
     try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.wts[0..sl]), ch.wts + s.row * sl * 4);
@@ -2479,7 +2488,10 @@ pub fn stageState(e: *const Engine, ch: *const Chunk, li: usize) !void {
     if (li == s.layer) {
         if (s.state_done) return;
         s.state_done = true;
-        if (s.pre.len < hc or s.prea.len < hc or s.post.len < hc or s.comb.len < hc * hc) return error.TraceFull;
+        if (s.pre.len < hc or s.prea.len < hc or s.post.len < hc or s.comb.len < hc * hc) {
+        std.debug.print("TraceFull {s}\n", .{@src().fn_name});
+        return error.TraceFull;
+    }
         try e.s.synchronize();
         try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.pre[0..hc]), ch.pre + s.row * hc * 4);
         try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.prea[0..hc]), ch.pre_a + s.row * hc * 4);
@@ -2488,7 +2500,10 @@ pub fn stageState(e: *const Engine, ch: *const Chunk, li: usize) !void {
         if (s.part.len >= tri_basic.hc_blocks * 32) try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.part[0 .. tri_basic.hc_blocks * 32]), ch.part + s.row * tri_basic.hc_blocks * 32 * 4);
         try e.s.synchronize();
     } else if (s.layer > 0 and li == s.layer - 1) {
-        if (s.pre19.len < hc) return error.TraceFull;
+        if (s.pre19.len < hc) {
+        std.debug.print("TraceFull {s}\n", .{@src().fn_name});
+        return error.TraceFull;
+    }
         try e.s.synchronize();
         try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.pre19[0..hc]), ch.pre_f + s.row * hc * 4);
         if (!s.post19_done and s.post19.len >= hc) {
@@ -2505,7 +2520,10 @@ pub fn stageMoe19(e: *const Engine, ch: *const Chunk, li: usize) !void {
     const s = stage19 orelse return;
     if (li != s.layer) return;
     const d = e.c.hidden;
-    if (s.moe19.len < d) return error.TraceFull;
+    if (s.moe19.len < d) {
+        std.debug.print("TraceFull {s}\n", .{@src().fn_name});
+        return error.TraceFull;
+    }
     try e.s.synchronize();
     try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.moe19[0..d]), ch.moeOut(e) + s.row * d * 4);
     try e.s.synchronize();
@@ -2514,7 +2532,10 @@ pub fn stageH20(e: *const Engine, ch: *const Chunk, li: usize) !void {
     const s = stage19 orelse return;
     if (li != s.layer + 1) return;
     const d = e.c.hidden;
-    if (s.h20.len < d) return error.TraceFull;
+    if (s.h20.len < d) {
+        std.debug.print("TraceFull {s}\n", .{@src().fn_name});
+        return error.TraceFull;
+    }
     try e.s.synchronize();
     try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.h20[0..d]), ch.h + s.row * e.c.hc * d * 2);
     try e.s.synchronize();
@@ -2523,7 +2544,10 @@ pub fn stageHpost(e: *const Engine, ch: *const Chunk, li: usize) !void {
     const s = stage19 orelse return;
     if (li != s.layer + 1) return;
     const d = e.c.hidden;
-    if (s.hpost.len < d) return error.TraceFull;
+    if (s.hpost.len < d) {
+        std.debug.print("TraceFull {s}\n", .{@src().fn_name});
+        return error.TraceFull;
+    }
     try e.s.synchronize();
     try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.hpost[0..d]), ch.h + s.row * e.c.hc * d * 2); // ffnMixes swapped
     try e.s.synchronize();
@@ -2535,7 +2559,10 @@ pub fn stageFfnX(e: *const Engine, ch: *const Chunk, li: usize) !void {
     const s = stage_ffn orelse return;
     if (s.layer != li) return;
     const d = e.c.hidden;
-    if (s.x.len < d) return error.TraceFull;
+    if (s.x.len < d) {
+        std.debug.print("TraceFull {s}\n", .{@src().fn_name});
+        return error.TraceFull;
+    }
     try e.s.synchronize();
     try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.x[0..d]), ch.x + s.row * d * 2);
     try e.s.synchronize();
@@ -2544,7 +2571,10 @@ pub fn stageFfnMoe(e: *const Engine, ch: *const Chunk, li: usize) !void {
     const s = stage_ffn orelse return;
     if (s.layer != li) return;
     const d = e.c.hidden;
-    if (s.moe.len < d) return error.TraceFull;
+    if (s.moe.len < d) {
+        std.debug.print("TraceFull {s}\n", .{@src().fn_name});
+        return error.TraceFull;
+    }
     try e.s.synchronize();
     try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.moe[0..d]), ch.moeOut(e) + s.row * d * 4);
     try e.s.synchronize();
@@ -2556,7 +2586,10 @@ pub fn stageGather(e: *const Engine, ch: *const Chunk, li: usize) !void {
     const s = stage_gather orelse return;
     if (s.layer != li) return;
     const d = e.c.hidden;
-    if (s.out.len < e.world * d) return error.TraceFull;
+    if (s.out.len < e.world * d) {
+        std.debug.print("TraceFull {s}\n", .{@src().fn_name});
+        return error.TraceFull;
+    }
     try e.s.synchronize();
     for (0..e.world) |q| try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.out[q * d ..][0..d]), ch.ga + (q * ch.n + s.row) * d * 4);
     try e.s.synchronize();
@@ -2566,7 +2599,10 @@ pub fn stageAttn(e: *const Engine, ch: *const Chunk, li: usize) !void {
     const s = stage_attn orelse return;
     if (s.layer != li) return;
     const d = e.c.hidden;
-    if (s.out.len < d) return error.TraceFull;
+    if (s.out.len < d) {
+        std.debug.print("TraceFull {s}\n", .{@src().fn_name});
+        return error.TraceFull;
+    }
     try e.s.synchronize();
     try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.out[0..d]), ch.attnOut(e) + s.row * d * 4);
     try e.s.synchronize();
@@ -2575,7 +2611,10 @@ pub var trace: ?*Trace = null;
 pub fn traceStep(e: *const Engine, ch: *const Chunk) !void {
     const t = trace orelse return;
     const stride = e.c.hc * e.c.hidden;
-    if (t.at + stride > t.buf.len) return error.TraceFull;
+    if (t.at + stride > t.buf.len) {
+        std.debug.print("TraceFull {s}\n", .{@src().fn_name});
+        return error.TraceFull;
+    }
     try e.s.synchronize(); // the copy below is on the blocking stream: order it after the kernels
     try gpu.copyD2H(e.d, std.mem.sliceAsBytes(t.buf[t.at..][0..stride]), ch.h + t.row * stride * 2);
     const hc = e.c.hc;
