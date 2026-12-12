@@ -1151,7 +1151,8 @@ pub fn embedSpans(e: *const Engine, ch: *Chunk) !void {
 /// The streams' second buffer becomes the streams (hc_pre_pf wrote the posted ones there) and the old one the spare.
 /// A based segment's gathered post [world, n, D] compacted from src's [world, cap, D] rows r0..r0+n.
 fn hcCompact(e: *const Engine, ch: *const Chunk, src: u64, r0: usize, n: usize) !u64 {
-    if (n > ring_extra) return error.HcTooLong;
+    // the compact post is g_bf16 (world * cap * D * 2 bytes): a segment of up to cap/2 rows fits
+    if (n > ch.cap / 2) return error.HcTooLong;
     const d = e.c.hidden;
     for (0..e.world) |q| {
         try gpu.copyD2DAsync(e.d, e.s.handle, ch.hc_g + q * n * d * 4, src + (q * ch.n + r0) * d * 4, n * d * 4);
@@ -1172,7 +1173,7 @@ pub fn attnMixes(e: *const Engine, ch: *Chunk, li: usize) !void {
     const c = e.c;
     const partrow = tri_basic.hc_blocks * 32 * 4;
     if (zero_part) try fill(e, ch.part, 0, ch.n * partrow);
-    if (basedChunk(ch)) {
+    if (batchChunk(ch)) {
         // each sequence segment's mixes and its post, M = the segment's rows (the single-sequence path's M)
         const d = c.hidden;
         const hrow = c.hc * d * 2;
@@ -1688,7 +1689,7 @@ pub fn ffnMixes(e: *const Engine, ch: *Chunk, li: usize) !void {
     const c = e.c;
     const partrow = tri_basic.hc_blocks * 32 * 4;
     if (zero_part) try fill(e, ch.part, 0, ch.n * partrow);
-    if (basedChunk(ch)) {
+    if (batchChunk(ch)) {
         const d = c.hidden;
         const hrow = c.hc * d * 2;
         const prow = c.hc * 4;
