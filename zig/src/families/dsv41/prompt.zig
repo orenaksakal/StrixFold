@@ -707,7 +707,8 @@ pub const Chunk = struct {
             ch.eb = if (scratch) |o| o.eb else try a.take(cap * ew.k * 2);
             ch.ek = try a.take(cap * ek_n * 4);
             ch.ekg = try a.take(e.world * cap * en * 4);
-            if (ch.hc_g == 0) ch.hc_g = ch.ekg;
+            // the HC compact prefers the Engram gather (idle during the mixes): never the collective staging buffer
+            if (ch.ekg != 0) ch.hc_g = ch.ekg;
             ch.kv = if (scratch) |o| o.kv else try a.take(cap * en * 2);
             break;
         }
