@@ -67,6 +67,8 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     if (len == 0 or len > e.c.window or 2 * len > m.ch.cap) return error.BadMergeBench;
     // aux audit: none = every aux kernel falls back to Triton; hc/attn/index/gate/rope/route = that one aux only;
     // all = the served set; the default keeps only hc_mix on Triton (the known nondeterministic one)
+    if (std.c.getenv("TF_DS_BENCH_WPF")) |v| dsv41.tri_attn.force_wpf = !std.mem.eql(u8, std.mem.span(v), "0");
+    if (std.c.getenv("TF_DS_BENCH_PDL")) |v| m.eng.t.pdl = !std.mem.eql(u8, std.mem.span(v), "0");
     const saved_aux = m.aux;
     const aux_env = std.c.getenv("TF_DS_BENCH_AUX") orelse "no_attn";
     const aux_sel = std.mem.span(aux_env);

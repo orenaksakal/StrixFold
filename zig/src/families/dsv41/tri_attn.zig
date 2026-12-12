@@ -104,7 +104,7 @@ pub fn sparseAttn(t: Tri, a: Attn) !void {
     const rbase = a.wbase orelse a.pos;
     const cbase = if (based) a.cbase orelse a.wbase.? else a.pos;
     // switch "attn_pf" (on in the served build): a split's window keys into L2 before its PDL wait
-    const wpf = a.ring and !final;
+    const wpf = (a.ring and !final) or force_wpf;
     const hip = if (t.aux) |x| x.attn else null;
     if (hip != null and a.h == tri_aux.attn_heads and a.hd == tri_aux.attn_hd and a.window == tri_aux.attn_window and n_idx <= tri_aux.attn_max_idx) {
         // aux.sparse_attn: the same keys (and picks list) in one pass, or the same split partials for the merge below
