@@ -61,7 +61,7 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     defer a.free(ids_b);
     for (0..len) |i| {
         ids_a[i] = @intCast(100 + (i * 37) % 5000);
-        ids_b[i] = ids_a[i]; // diagnostic: identical prompts
+        ids_b[i] = @intCast(200 + (i * 53) % 5000);
     }
     const count: usize = @as(usize, e.world) * e.w.head.n;
     const ref_a = try a.alloc(f32, count);
