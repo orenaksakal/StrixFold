@@ -578,8 +578,9 @@ pub const Chunk = struct {
         ch.ga = try a.take(e.world * cap * d * 4);
         ch.pm = if (in_place_hip) 0 else try a.take(cap * d * 4);
         ch.gm = try a.take(e.world * cap * d * 4);
-        ch.hc_g = try a.take(e.world * ring_extra * d * 4);
         ch.g_bf16 = if (e.coll_bf16 and two2d(e) == null) try a.take(e.world * cap * d * 2) else 0;
+        // a based segment's compact post scratch: the bf16 collective staging (idle by the mixes) when it is large enough
+        ch.hc_g = if (ch.g_bf16 != 0 and ch.cap >= 2 * ring_extra) ch.g_bf16 else 0;
         // Step-local compute scratch (never live across split halves on the single stream)
         ch.x = if (scratch) |o| o.x else try a.take(cap * d * 2);
         ch.part = if (scratch) |o| o.part else try a.take(cap * tri_basic.hc_blocks * 32 * 4);
@@ -700,13 +701,16 @@ pub const Chunk = struct {
             ch.eb = if (scratch) |o| o.eb else try a.take(cap * ew.k * 2);
             ch.ek = try a.take(cap * ek_n * 4);
             ch.ekg = try a.take(e.world * cap * en * 4);
+            if (ch.hc_g == 0) ch.hc_g = ch.ekg;
             ch.kv = if (scratch) |o| o.kv else try a.take(cap * en * 2);
             break;
         }
+        if (ch.hc_g == 0) ch.hc_g = try a.take(e.world * ring_extra * d * 4);
         const sz = exl3_experts.Scratch.sizes(cap, sl, ex.dims, ex.width, ex.count);
         if (scratch) |o| {
             ch.xs = o.xs;
             ch.xsd = o.xsd;
+            ch.hc_g = o.hc_g;
             ch.gl = o.gl;
             ch.ws = o.ws;
             ch.blas_ws = o.blas_ws;
