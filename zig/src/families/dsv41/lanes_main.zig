@@ -423,6 +423,112 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     return if (exact) 0 else 1;
 }
 
+
+/// --hcpre-test: the non-posted hcPre gate at M=16. Three calls, identical h/pre: part zero, part one, part zero;
+/// compare x/pre_a/post/comb bits (same-part determinism and part-staleness).
+fn hcpreTest(m: *dsv41.model.Model, w: anytype, a: std.mem.Allocator, rank: u32) !u8 {
+    const e = &m.eng;
+    const c = e.c;
+    const d = c.hidden;
+    const hc = c.hc;
+    const nb = dsv41.tri_basic.hc_blocks;
+    const rows: usize = 16;
+    const lay = e.w.layers[0];
+    const hrow = hc * d;
+    const ha = try a.alloc(u16, rows * hrow);
+    defer a.free(ha);
+    const pa = try a.alloc(f32, rows * hc);
+    defer a.free(pa);
+    for (0..rows * hrow) |i| ha[i] = bf16Of(@as(f32, @floatFromInt((i * 13) % 101)) * 0.02 - 1.0);
+    for (0..rows * hc) |i| pa[i] = @as(f32, @floatFromInt((i * 11) % 17)) * 0.03 - 0.2;
+    const dev = struct {
+        fn take(md: *dsv41.model.Model, bytes: usize) !u64 {
+            return md.arena.take(bytes);
+        }
+    };
+    const dh = try dev.take(m, rows * hrow * 2);
+    const dp = try dev.take(m, rows * hc * 4);
+    try dsv41.prompt.upload(e, dh, ha.ptr, rows * hrow * 2);
+    try dsv41.prompt.upload(e, dp, pa.ptr, rows * hc * 4);
+    var p0 = try a.alloc(f32, rows * nb * 32);
+    defer a.free(p0);
+    var p1 = try a.alloc(f32, rows * nb * 32);
+    defer a.free(p1);
+    @memset(p0, 0);
+    @memset(p1, 1.0);
+    const dp0 = try dev.take(m, rows * nb * 32 * 4);
+    const dp1 = try dev.take(m, rows * nb * 32 * 4);
+    try dsv41.prompt.upload(e, dp0, p0.ptr, rows * nb * 32 * 4);
+    try dsv41.prompt.upload(e, dp1, p1.ptr, rows * nb * 32 * 4);
+    const outs = try a.alloc(u64, 3);
+    defer a.free(outs);
+    const qs = try a.alloc(u64, 3);
+    defer a.free(qs);
+    const ss = try a.alloc(u64, 3);
+    defer a.free(ss);
+    const cs = try a.alloc(u64, 3);
+    defer a.free(cs);
+    for (0..3) |i| {
+        outs[i] = try dev.take(m, rows * d * 2);
+        qs[i] = try dev.take(m, rows * hc * 4);
+        ss[i] = try dev.take(m, rows * hc * 4);
+        cs[i] = try dev.take(m, rows * hc * hc * 4);
+    }
+    const parts = [_]u64{ dp0, dp1, dp0 };
+    for (0..3) |i| {
+        try dsv41.tri_basic.hcPre(e.t, dh, lay.hc_attn[0], lay.hc_attn[1], lay.hc_attn[2], dp, lay.attn_norm, c.eps, c.hc_eps, c.hc_iters, outs[i], qs[i], ss[i], cs[i], parts[i], rows, d);
+        try e.s.synchronize();
+    }
+    const hx = try a.alloc(u16, rows * d);
+    defer a.free(hx);
+    const hq = try a.alloc(f32, rows * hc);
+    defer a.free(hq);
+    const hs = try a.alloc(f32, rows * hc);
+    defer a.free(hs);
+    const hc2 = try a.alloc(f32, rows * hc * hc);
+    defer a.free(hc2);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(hx), outs[0]);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(hq), qs[0]);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(hs), ss[0]);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(hc2), cs[0]);
+    const ax = try a.alloc(u16, rows * d);
+    defer a.free(ax);
+    const aq = try a.alloc(f32, rows * hc);
+    defer a.free(aq);
+    const as = try a.alloc(f32, rows * hc);
+    defer a.free(as);
+    const ac = try a.alloc(f32, rows * hc * hc);
+    defer a.free(ac);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ax), outs[1]);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(aq), qs[1]);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(as), ss[1]);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ac), cs[1]);
+    const bx = try a.alloc(u16, rows * d);
+    defer a.free(bx);
+    const bq = try a.alloc(f32, rows * hc);
+    defer a.free(bq);
+    const bs = try a.alloc(f32, rows * hc);
+    defer a.free(bs);
+    const bc = try a.alloc(f32, rows * hc * hc);
+    defer a.free(bc);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(bx), outs[2]);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(bq), qs[2]);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(bs), ss[2]);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(bc), cs[2]);
+    const eq = struct {
+        fn f(x: anytype, y: anytype) bool {
+            return std.mem.eql(u8, std.mem.sliceAsBytes(x), std.mem.sliceAsBytes(y));
+        }
+    }.f;
+    const same = eq(hx, bx) and eq(hq, bq) and eq(hs, bs) and eq(hc2, bc);
+    const part_same = eq(hx, ax) and eq(hq, aq) and eq(hs, as) and eq(hc2, ac);
+    var pd: f32 = 0;
+    for (hq, aq) |x, y| pd = @max(pd, @abs(x - y));
+    try w.print("{{\"rank\": {d}, \"hcpre_test\": {{\"same_part\": {}, \"part_same\": {}, \"prea_part_diff\": {d:.9}}}}}\n", .{ rank, same, part_same, pd });
+    try w.flush();
+    return if (same and part_same) 0 else 1;
+}
+
 fn hcTest(m: *dsv41.model.Model, w: anytype, a: std.mem.Allocator, rank: u32) !u8 {
     const e = &m.eng;
     if (std.c.getenv("TF_DS_HC_TRITON") != null) m.aux.hc_mix = null; // force the Triton _hc_mix_pf
@@ -969,6 +1075,7 @@ pub fn main(init: std.process.Init) !u8 {
     var hc_test = false; // --hc-test 1: the aux hcMixPf same-input/row-count gate
     var merge_bench: ?usize = null; // --merge-bench N: separate vs merged N-token prompts, timed
     var attn_test = false; // --attn-test 1: the aux sparse_attn determinism gate
+    var hcpre_test = false; // --hcpre-test 1: the non-posted hcPre determinism/stale-part gate
     var ai: usize = 8;
     while (ai + 1 < args.len) : (ai += 2) {
         const key = args[ai];
@@ -1015,6 +1122,8 @@ pub fn main(init: std.process.Init) !u8 {
             merge_bench = try std.fmt.parseInt(usize, val, 10);
         } else if (std.mem.eql(u8, key, "--attn-test")) {
             attn_test = !std.mem.eql(u8, val, "0");
+        } else if (std.mem.eql(u8, key, "--hcpre-test")) {
+            hcpre_test = !std.mem.eql(u8, val, "0");
         } else if (std.mem.eql(u8, key, "--rdma")) {
             o.rdma_devices = val;
         } else if (std.mem.eql(u8, key, "--profile")) {
@@ -1066,6 +1175,15 @@ pub fn main(init: std.process.Init) !u8 {
     // engram_aio (rank-local: --side, --aio; engram_aio only with the Engram tables)
     try w.print("{{\"rank\": {d}, \"loaded_s\": {d:.1}, \"pool\": {d}, \"context\": {d}, \"drafts\": {}, \"arena_used\": {d}, \"arena_reserved\": {d}, \"replay_floor\": {}, \"side\": {}, \"engram_aio\": {}}}\n", .{ o.rank, seconds(t0, io), o.pool, m.context_cap, m.drafting(), m.arena.used, m.arena.reserved, dsv41.prompt.replay_floor, o.side, m.aio != null });
     try w.flush();
+
+    if (hcpre_test) {
+        const code = hcpreTest(m, w, a, o.rank) catch |err| {
+            try w.print("{{\"rank\": {d}, \"hcpre_test_error\": \"{s}\"}}\n", .{ o.rank, @errorName(err) });
+            try w.flush();
+            std.c._exit(1);
+        };
+        std.c._exit(code);
+    }
 
     if (attn_test) {
         const code = attnTest(m, w, a, o.rank) catch |err| {
