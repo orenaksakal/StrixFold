@@ -80,6 +80,27 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     const ref_on = try a.alloc(f32, count);
     defer a.free(ref_on);
     const base_b = (len + 1) / 2 * 2; // even: ratio 2's view
+    const cl = e.c.candidate_source;
+    const comp_n = len * (e.c.head_dim / 2);
+    const comp_s = len * (e.c.head_dim / 16);
+    const idx_n = len * (e.c.index_head_dim / 2);
+    const idx_s = len * (e.c.index_head_dim / 32);
+    const ref_cc = try a.alloc(u8, comp_n);
+    defer a.free(ref_cc);
+    const ref_cs = try a.alloc(u8, comp_s);
+    defer a.free(ref_cs);
+    const ref_ic = try a.alloc(u8, idx_n);
+    defer a.free(ref_ic);
+    const ref_is = try a.alloc(u8, idx_s);
+    defer a.free(ref_is);
+    const mer_cc = try a.alloc(u8, comp_n);
+    defer a.free(mer_cc);
+    const mer_cs = try a.alloc(u8, comp_s);
+    defer a.free(mer_cs);
+    const mer_ic = try a.alloc(u8, idx_n);
+    defer a.free(mer_ic);
+    const mer_is = try a.alloc(u8, idx_s);
+    defer a.free(mer_is);
     const stride: usize = e.c.hc * e.c.hidden;
     const tr_a = try a.alloc(u16, (@as(usize, e.c.layers) + 2) * stride);
     defer a.free(tr_a);
@@ -101,6 +122,10 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     try m.stream.synchronize();
     dsv41.prompt.trace = null;
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_a), m.promptLogits());
+    try gpu.copyD2H(m.ctx.d, ref_cc, m.caches.comp_codes[cl]);
+    try gpu.copyD2H(m.ctx.d, ref_cs, m.caches.comp_scales[cl]);
+    try gpu.copyD2H(m.ctx.d, ref_ic, m.caches.idx_codes[cl]);
+    try gpu.copyD2H(m.ctx.d, ref_is, m.caches.idx_scales[cl]);
     // A alone with the flag on: the based ring at this row count, no second sequence
     if (m.ahead) |th| th.join();
     m.ahead = null;
@@ -133,6 +158,26 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     }
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(got_a), m.ch.head_b);
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(got_b), m.ch.head_g);
+    try gpu.copyD2H(m.ctx.d, mer_cc, m.caches.comp_codes[cl]);
+    try gpu.copyD2H(m.ctx.d, mer_cs, m.caches.comp_scales[cl]);
+    try gpu.copyD2H(m.ctx.d, mer_ic, m.caches.idx_codes[cl]);
+    try gpu.copyD2H(m.ctx.d, mer_is, m.caches.idx_scales[cl]);
+    var cc_diff: usize = 0;
+    var cs_diff: usize = 0;
+    var ic_diff: usize = 0;
+    var is_diff: usize = 0;
+    for (ref_cc, mer_cc) |x, y| if (x != y) {
+        cc_diff += 1;
+    };
+    for (ref_cs, mer_cs) |x, y| if (x != y) {
+        cs_diff += 1;
+    };
+    for (ref_ic, mer_ic) |x, y| if (x != y) {
+        ic_diff += 1;
+    };
+    for (ref_is, mer_is) |x, y| if (x != y) {
+        is_diff += 1;
+    };
     const a_ok = std.mem.eql(u8, std.mem.sliceAsBytes(ref_a), std.mem.sliceAsBytes(got_a));
     const b_ok = std.mem.eql(u8, std.mem.sliceAsBytes(ref_b), std.mem.sliceAsBytes(got_b));
     var amax: usize = 0;
@@ -174,7 +219,7 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
             fmax = d;
         }
     }
-    try w.print("{{\"rank\": {d}, \"merge_test\": {{\"len\": {d}, \"a_exact\": {}, \"b_exact\": {}, \"a_argmax\": {d}, \"a_ref_argmax\": {d}, \"b_argmax\": {d}, \"b_ref_argmax\": {d}, \"a_maxdiff\": {d:.6}, \"b_maxdiff\": {d:.6}, \"on_exact\": {}, \"on_maxdiff\": {d:.6}, \"trace_steps\": {d}, \"trace_first\": {}, \"trace_maxdiff\": {d:.6}, \"emb_vs_b\": {d:.6}, \"ids_ok\": {d}}}}}\n", .{ rank, len, a_ok, b_ok, amax, armax, bmax, brmax, adiff, bdiff, std.mem.eql(u8, std.mem.sliceAsBytes(ref_on), std.mem.sliceAsBytes(ref_a)), ondiff, steps, first orelse 9999, fmax, emb_b, @intFromBool(ids_ok) });
+    try w.print("{{\"rank\": {d}, \"merge_test\": {{\"len\": {d}, \"a_exact\": {}, \"b_exact\": {}, \"a_argmax\": {d}, \"a_ref_argmax\": {d}, \"b_argmax\": {d}, \"b_ref_argmax\": {d}, \"a_maxdiff\": {d:.6}, \"b_maxdiff\": {d:.6}, \"on_exact\": {}, \"on_maxdiff\": {d:.6}, \"trace_steps\": {d}, \"trace_first\": {}, \"trace_maxdiff\": {d:.6}, \"emb_vs_b\": {d:.6}, \"ids_ok\": {d}, \"cc_diff\": {d}, \"cs_diff\": {d}, \"ic_diff\": {d}, \"is_diff\": {d}}}}}\n", .{ rank, len, a_ok, b_ok, amax, armax, bmax, brmax, adiff, bdiff, std.mem.eql(u8, std.mem.sliceAsBytes(ref_on), std.mem.sliceAsBytes(ref_a)), ondiff, steps, first orelse 9999, fmax, emb_b, @intFromBool(ids_ok), cc_diff, cs_diff, ic_diff, is_diff });
     try w.flush();
     return if (a_ok and b_ok) 0 else 1;
 }
