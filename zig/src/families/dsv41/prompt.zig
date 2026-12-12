@@ -384,6 +384,9 @@ pub var prompt_batch = false;
 /// A test-only switch (the merge gate): skip the Engram layers in both the reference and merged fills, to tell an
 /// Engram window bug from a row-count-dependent shared kernel.
 pub var skip_engram = false;
+/// A test-only switch (the merge gate): zero the HC part scratch before every mix/finish, so stale slots cannot
+/// affect the result.
+pub var zero_part = false;
 
 /// Read TF_DS_PROMPT_BATCH (0/1) into prompt_batch (the served env -i passes SERVE_ENV's value).
 pub fn envBatch() bool {
@@ -1167,6 +1170,8 @@ fn swapStreams(ch: *Chunk, src: u64) void {
 pub fn attnMixes(e: *const Engine, ch: *Chunk, li: usize) !void {
     const lay = e.w.layers[li];
     const c = e.c;
+    const partrow = tri_basic.hc_blocks * 32 * 4;
+    if (zero_part) try fill(e, ch.part, 0, ch.n * partrow);
     if (basedChunk(ch)) {
         // each sequence segment's mixes and its post, M = the segment's rows (the single-sequence path's M)
         const d = c.hidden;
@@ -1682,6 +1687,8 @@ pub fn gather(e: *const Engine, ch: *const Chunk, src: u64, dst: u64, site: coll
 pub fn ffnMixes(e: *const Engine, ch: *Chunk, li: usize) !void {
     const lay = e.w.layers[li];
     const c = e.c;
+    const partrow = tri_basic.hc_blocks * 32 * 4;
+    if (zero_part) try fill(e, ch.part, 0, ch.n * partrow);
     if (basedChunk(ch)) {
         const d = c.hidden;
         const hrow = c.hc * d * 2;
