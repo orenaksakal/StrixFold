@@ -2447,7 +2447,7 @@ pub fn stageHpost(e: *const Engine, ch: *const Chunk, li: usize) !void {
     const d = e.c.hidden;
     if (s.hpost.len < d) return error.TraceFull;
     try e.s.synchronize();
-    try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.hpost[0..d]), ch.h_alt + s.row * e.c.hc * d * 2);
+    try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.hpost[0..d]), ch.h + s.row * e.c.hc * d * 2); // ffnMixes swapped
     try e.s.synchronize();
 }
 
