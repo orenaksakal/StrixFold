@@ -269,7 +269,7 @@ test "RowMap: one sequence and two appended sequences" {
 }
 
 /// TF_DS_PROMPT_BATCH=1: a prompt pass may carry rows from more than one sequence (default off: one sequence).
-pub var batch = false;
+pub var prompt_batch = false;
 
 pub const Chunk = struct {
     cap: usize,
@@ -907,8 +907,8 @@ pub fn begin(e: *const Engine, ch: *Chunk, ids: []const i64, start: usize, host_
     ch.n = n;
     ch.start = start;
     ch.pending = false;
-    if (std.c.getenv("TF_DS_PROMPT_BATCH")) |v| batch = !std.mem.eql(u8, std.mem.span(v), "0");
-    if (batch) try ch.rows.single(ch.start, n);
+    if (std.c.getenv("TF_DS_PROMPT_BATCH")) |v| prompt_batch = !std.mem.eql(u8, std.mem.span(v), "0");
+    if (prompt_batch) try ch.rows.single(ch.start, n);
     for (host_pos[0..n], 0..) |*p, i| p.* = @intCast(start + i);
     try upload(e, ch.ids, ids.ptr, n * 8);
     ch.pos = ch.pos0;
