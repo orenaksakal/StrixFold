@@ -248,6 +248,41 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     defer a.free(mer_mo);
     var f_a = dsv41.prompt.StageFfn{ .layer = 0, .row = len - 1, .x = ref_x, .moe = ref_mo };
     var f_m = dsv41.prompt.StageFfn{ .layer = 0, .row = len - 1, .x = mer_x, .moe = mer_mo };
+    const steps: usize = @as(usize, e.c.layers) + 2;
+    const hc = e.c.hc;
+    const hcd = hc * e.c.hidden;
+    const th_a = try a.alloc(u16, steps * hcd);
+    defer a.free(th_a);
+    const th_m = try a.alloc(u16, steps * hcd);
+    defer a.free(th_m);
+    const tpr_a = try a.alloc(f32, steps * hc);
+    defer a.free(tpr_a);
+    const tpr_m = try a.alloc(f32, steps * hc);
+    defer a.free(tpr_m);
+    var tr_a = dsv41.prompt.Trace{ .row = len - 1, .buf = th_a, .pre = tpr_a };
+    var tr_m = dsv41.prompt.Trace{ .row = len - 1, .buf = th_m, .pre = tpr_m };
+    const sp_a = try a.alloc(f32, hc);
+    defer a.free(sp_a);
+    const spa_a = try a.alloc(f32, hc);
+    defer a.free(spa_a);
+    const sq_a = try a.alloc(f32, hc);
+    defer a.free(sq_a);
+    const sc_a = try a.alloc(f32, hc * hc);
+    defer a.free(sc_a);
+    const srp_a = try a.alloc(f32, 1280);
+    defer a.free(srp_a);
+    const sp_m = try a.alloc(f32, hc);
+    defer a.free(sp_m);
+    const spa_m = try a.alloc(f32, hc);
+    defer a.free(spa_m);
+    const sq_m = try a.alloc(f32, hc);
+    defer a.free(sq_m);
+    const sc_m = try a.alloc(f32, hc * hc);
+    defer a.free(sc_m);
+    const srp_m = try a.alloc(f32, 1280);
+    defer a.free(srp_m);
+    var ss_a = dsv41.prompt.StageState{ .layer = 0, .row = len - 1, .pre = sp_a, .prea = spa_a, .post = sq_a, .comb = sc_a, .part = srp_a };
+    var ss_m = dsv41.prompt.StageState{ .layer = 0, .row = len - 1, .pre = sp_m, .prea = spa_m, .post = sq_m, .comb = sc_m, .part = srp_m };
     const ref_ao = try a.alloc(f32, e.c.hidden);
     defer a.free(ref_ao);
     const mer_ao = try a.alloc(f32, e.c.hidden);
@@ -273,6 +308,8 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     dsv41.prompt.stage_attn = &st_a;
     dsv41.prompt.stage_gather = &g_a;
     dsv41.prompt.stage_x = &sx_a;
+    dsv41.prompt.trace = &tr_a;
+    dsv41.prompt.stage_state = &ss_a;
     try m.fillBegin(0, 0);
     _ = try m.fillChunk(ids_a, 0, len, 0, false);
     try m.stream.synchronize();
@@ -313,6 +350,8 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     dsv41.prompt.stage_attn = &st_m;
     dsv41.prompt.stage_gather = &g_m;
     dsv41.prompt.stage_x = &sx_m;
+    dsv41.prompt.trace = &tr_m;
+    dsv41.prompt.stage_state = &ss_m;
     try m.fillMerged(ids_a, ids_b, 0, 0, 1, base_b);
     try m.stream.synchronize();
     dsv41.prompt.stage_route = null;
@@ -320,6 +359,8 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     dsv41.prompt.stage_attn = null;
     dsv41.prompt.stage_gather = null;
     dsv41.prompt.stage_x = null;
+    dsv41.prompt.trace = null;
+    dsv41.prompt.stage_state = null;
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(got_a), m.ch.head_b);
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(got_b), m.ch.head_g);
     const exact = std.mem.eql(u8, std.mem.sliceAsBytes(ref_a), std.mem.sliceAsBytes(got_a)) and
@@ -349,7 +390,28 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     }
     sep_ms /= @as(f64, @floatFromInt(rounds));
     mer_ms /= @as(f64, @floatFromInt(rounds));
+    var emb_h: f32 = 0;
+    var emb_p: f32 = 0;
+    var l0h: f32 = 0;
+    var l0p: f32 = 0;
+    for (0..hcd) |i| emb_h = @max(emb_h, @abs(bf16f(th_a[i]) - bf16f(th_m[i])));
+    for (0..hcd) |i| l0h = @max(l0h, @abs(bf16f(th_a[hcd + i]) - bf16f(th_m[hcd + i])));
+    for (0..hc) |i| emb_p = @max(emb_p, @abs(tpr_a[i] - tpr_m[i]));
+    for (0..hc) |i| l0p = @max(l0p, @abs(tpr_a[hc + i] - tpr_m[hc + i]));
+    var st_pre: f32 = 0;
+    var st_prea: f32 = 0;
+    var st_post: f32 = 0;
+    var st_comb: f32 = 0;
+    var st_part: f32 = 0;
+    for (0..hc) |i| {
+        st_pre = @max(st_pre, @abs(sp_a[i] - sp_m[i]));
+        st_prea = @max(st_prea, @abs(spa_a[i] - spa_m[i]));
+        st_post = @max(st_post, @abs(sq_a[i] - sq_m[i]));
+    }
+    for (0..hc * hc) |i| st_comb = @max(st_comb, @abs(sc_a[i] - sc_m[i]));
+    for (0..1280) |i| st_part = @max(st_part, @abs(srp_a[i] - srp_m[i]));
     try w.print("{{\"rank\": {d}, \"merge_bench\": {{\"len\": {d}, \"separate_ms\": {d:.3}, \"merged_ms\": {d:.3}, \"speedup\": {d:.3}, \"exact\": {}, \"sync\": {}, \"compact_exact\": {}, \"pick_exact\": {}, \"wts_max\": {d:.6}, \"x_max\": {d:.6}, \"mo_max\": {d:.6}, \"ao_max\": {d:.6}, \"ga_max\": {d:.6}, \"xa_max\": {d:.6}}}}}\n", .{ rank, len, sep_ms, mer_ms, sep_ms / mer_ms, exact, dsv41.prompt.bench_sync, compact_exact, pick_exact, wts_max, x_max, mo_max, ao_max, ga_max, xa_max });
+    try w.print("{{\"rank\": {d}, \"merge_state\": {{\"emb_h\": {d:.6}, \"emb_pre\": {d:.6}, \"l0_h\": {d:.6}, \"l0_pre\": {d:.6}, \"st_pre\": {d:.6}, \"st_prea\": {d:.6}, \"st_post\": {d:.6}, \"st_comb\": {d:.6}, \"st_part\": {d:.6}}}}}\n", .{ rank, emb_h, emb_p, l0h, l0p, st_pre, st_prea, st_post, st_comb, st_part });
     try w.flush();
     return if (exact) 0 else 1;
 }

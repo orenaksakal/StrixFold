@@ -2471,12 +2471,14 @@ pub fn stageRoute(e: *const Engine, ch: *const Chunk, li: usize) !void {
     try e.s.synchronize();
 }
 
-pub const StageState = struct { layer: usize, row: usize, pre: []f32, prea: []f32, post: []f32, comb: []f32, part: []f32, pre19: []f32, post19: []f32, post19_done: bool = false };
+pub const StageState = struct { layer: usize, row: usize, pre: []f32, prea: []f32, post: []f32, comb: []f32, part: []f32, pre19: []f32, post19: []f32, post19_done: bool = false, state_done: bool = false };
 pub var stage_state: ?*StageState = null;
 pub fn stageState(e: *const Engine, ch: *const Chunk, li: usize) !void {
     const s = stage_state orelse return;
     const hc = e.c.hc;
     if (li == s.layer) {
+        if (s.state_done) return;
+        s.state_done = true;
         if (s.pre.len < hc or s.prea.len < hc or s.post.len < hc or s.comb.len < hc * hc) return error.TraceFull;
         try e.s.synchronize();
         try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.pre[0..hc]), ch.pre + s.row * hc * 4);
@@ -2485,7 +2487,7 @@ pub fn stageState(e: *const Engine, ch: *const Chunk, li: usize) !void {
         try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.comb[0..hc * hc]), ch.comb + s.row * hc * hc * 4);
         if (s.part.len >= tri_basic.hc_blocks * 32) try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.part[0 .. tri_basic.hc_blocks * 32]), ch.part + s.row * tri_basic.hc_blocks * 32 * 4);
         try e.s.synchronize();
-    } else if (li == s.layer - 1) {
+    } else if (s.layer > 0 and li == s.layer - 1) {
         if (s.pre19.len < hc) return error.TraceFull;
         try e.s.synchronize();
         try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.pre19[0..hc]), ch.pre_f + s.row * hc * 4);
