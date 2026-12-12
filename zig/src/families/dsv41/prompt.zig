@@ -2346,6 +2346,7 @@ pub fn traceStep(e: *const Engine, ch: *const Chunk) !void {
     const t = trace orelse return;
     const stride = e.c.hc * e.c.hidden;
     if (t.at + stride > t.buf.len) return error.TraceFull;
+    try e.s.synchronize(); // the copy below is on the blocking stream: order it after the kernels
     try gpu.copyD2H(e.d, std.mem.sliceAsBytes(t.buf[t.at..][0..stride]), ch.h + t.row * stride * 2);
     try e.s.synchronize();
     t.at += stride;
