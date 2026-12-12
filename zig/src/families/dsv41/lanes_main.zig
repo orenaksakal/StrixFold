@@ -68,24 +68,24 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     // aux audit: none = every aux kernel falls back to Triton; hc/attn/index/gate/rope/route = that one aux only;
     // all = the served set; the default keeps only hc_mix on Triton (the known nondeterministic one)
     const saved_aux = m.aux;
-    const aux_env = std.c.getenv("TF_DS_BENCH_AUX") orelse "hc";
+    const aux_env = std.c.getenv("TF_DS_BENCH_AUX") orelse "no_attn";
     const aux_sel = std.mem.span(aux_env);
-    m.aux = .{};
-    if (std.mem.eql(u8, aux_sel, "all")) {
-        m.aux = saved_aux;
-    } else if (std.mem.eql(u8, aux_sel, "hc")) {
-        m.aux.hc_mix = saved_aux.hc_mix;
-    } else if (std.mem.eql(u8, aux_sel, "attn")) {
-        m.aux.attn = saved_aux.attn;
-    } else if (std.mem.eql(u8, aux_sel, "index")) {
-        m.aux.index = saved_aux.index;
-    } else if (std.mem.eql(u8, aux_sel, "gate")) {
-        m.aux.gate = saved_aux.gate;
-        m.aux.gate32 = saved_aux.gate32;
-    } else if (std.mem.eql(u8, aux_sel, "rope")) {
-        m.aux.rope = saved_aux.rope;
-    } else if (std.mem.eql(u8, aux_sel, "route")) {
-        m.aux.route_parts = saved_aux.route_parts;
+    m.aux = saved_aux;
+    if (std.mem.eql(u8, aux_sel, "none")) {
+        m.aux = .{}; // (may lack Triton variants in the served kit)
+    } else if (std.mem.eql(u8, aux_sel, "no_hc")) {
+        m.aux.hc_mix = null;
+    } else if (std.mem.eql(u8, aux_sel, "no_attn")) {
+        m.aux.attn = null;
+    } else if (std.mem.eql(u8, aux_sel, "no_index")) {
+        m.aux.index = null;
+    } else if (std.mem.eql(u8, aux_sel, "no_gate")) {
+        m.aux.gate = null;
+        m.aux.gate32 = null;
+    } else if (std.mem.eql(u8, aux_sel, "no_rope")) {
+        m.aux.rope = null;
+    } else if (std.mem.eql(u8, aux_sel, "no_route")) {
+        m.aux.route_parts = null;
     }
     dsv41.prompt.zero_part = true;
     dsv41.prompt.skip_engram = std.c.getenv("TF_DS_MERGE_NO_ENGRAM") != null;
