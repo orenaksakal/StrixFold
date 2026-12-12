@@ -133,9 +133,49 @@ fn attnTest(m: *dsv41.model.Model, w: anytype, a: std.mem.Allocator, rank: u32) 
             exact128 = std.mem.eql(u8, std.mem.sliceAsBytes(r128), std.mem.sliceAsBytes(s2));
         }
     }
-    try w.print("{{\"rank\": {d}, \"attn_test\": {{\"rows64_exact\": {}, \"rows128_exact\": {}}}}}\n", .{ rank, exact64, exact128 });
+    // compressed picks (the prompt path's actual selection)
+    const ncomp: usize = 256;
+    const kk: usize = 64;
+    const codes = try a.alloc(u8, ncomp * hd / 2);
+    defer a.free(codes);
+    const scales = try a.alloc(u8, ncomp * hd / 32);
+    defer a.free(scales);
+    const idx = try a.alloc(i64, rows * kk);
+    defer a.free(idx);
+    for (0..codes.len) |i| codes[i] = @intCast((i * 13) % 251);
+    @memset(scales, 127);
+    for (0..rows * kk) |i| idx[i] = @intCast((i * 7) % ncomp);
+    const dcodes = try dev.take(m, codes.len);
+    const dscales = try dev.take(m, scales.len);
+    const didx = try dev.take(m, rows * kk * 8);
+    try dsv41.prompt.upload(e, dcodes, codes.ptr, codes.len);
+    try dsv41.prompt.upload(e, dscales, scales.ptr, scales.len);
+    try dsv41.prompt.upload(e, didx, idx.ptr, rows * kk * 8);
+    var exactc64 = true;
+    var exactc128 = true;
+    for ([_]usize{ 64, 128 }) |n| {
+        var args = dsv41.tri_attn.Attn{
+            .q = dq, .out = o1, .rows = n, .h = h, .hd = hd, .sink = dsink, .wsrc = dw, .wsrc_rows = n + window,
+            .wlo = dwlo, .ring = false, .comp = .{ .fp4 = .{ .codes = dcodes, .scales = dscales } }, .idx = didx, .n_idx = kk,
+            .pos = dp, .scale = 0.044194173, .window = window, .one_split = true,
+            .parts = .{ .pm = 0, .pl = 0, .po = 0 },
+        };
+        _ = try dsv41.tri_attn.sparseAttn(e.t, args);
+        try e.s.synchronize();
+        args.out = o2;
+        _ = try dsv41.tri_attn.sparseAttn(e.t, args);
+        try e.s.synchronize();
+        const c1 = try a.alloc(u16, n * h * hd);
+        defer a.free(c1);
+        const c2 = try a.alloc(u16, n * h * hd);
+        defer a.free(c2);
+        try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(c1), o1);
+        try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(c2), o2);
+        if (n == 64) exactc64 = std.mem.eql(u8, std.mem.sliceAsBytes(c1), std.mem.sliceAsBytes(c2)) else exactc128 = std.mem.eql(u8, std.mem.sliceAsBytes(c1), std.mem.sliceAsBytes(c2));
+    }
+    try w.print("{{\"rank\": {d}, \"attn_test\": {{\"rows64_exact\": {}, \"rows128_exact\": {}, \"comp64_exact\": {}, \"comp128_exact\": {}}}}}\n", .{ rank, exact64, exact128, exactc64, exactc128 });
     try w.flush();
-    return if (exact64 and exact128) 0 else 1;
+    return if (exact64 and exact128 and exactc64 and exactc128) 0 else 1;
 }
 
 fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator, rank: u32) !u8 {
