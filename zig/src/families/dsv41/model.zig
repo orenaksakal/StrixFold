@@ -1230,17 +1230,19 @@ pub const Model = struct {
         m.ahead = null;
         m.ahead_planned = false;
         defer if (ahead) |th| th.join();
-        if (!prompt.skip_engram) if (m.eh) |*eh| {
-            if (ahead != null and (eh.ahead_start != start or eh.ahead_n != n)) {
-                ahead.?.join();
-                ahead = null;
-            }
-            if (ahead == null) {
-                eh.ahead_start = start;
-                eh.ahead_n = n;
-                eh.ahead_ready = .{ false, false };
-                eh.ahead_err = null;
-                ahead = std.Thread.spawn(.{}, prompt.engramReadAhead, .{ eh, c, seq, start, n, @as(usize, 0) }) catch null;
+        if (!prompt.skip_engram) {
+            if (m.eh) |*eh| {
+                if (ahead != null and (eh.ahead_start != start or eh.ahead_n != n)) {
+                    ahead.?.join();
+                    ahead = null;
+                }
+                if (ahead == null) {
+                    eh.ahead_start = start;
+                    eh.ahead_n = n;
+                    eh.ahead_ready = .{ false, false };
+                    eh.ahead_err = null;
+                    ahead = std.Thread.spawn(.{}, prompt.engramReadAhead, .{ eh, c, seq, start, n, @as(usize, 0) }) catch null;
+                }
             }
         }
         for (0..c.layers) |li| {
@@ -1372,17 +1374,19 @@ pub const Model = struct {
         var ahead: ?std.Thread = m.ahead;
         m.ahead = null;
         defer if (ahead) |th| th.join();
-        if (!prompt.skip_engram) if (m.eh) |*eh| {
-            if (ahead != null and (eh.ahead_start != start or eh.ahead_n != n)) {
-                ahead.?.join();
-                ahead = null;
-            }
-            if (ahead == null) {
-                eh.ahead_start = start;
-                eh.ahead_n = n;
-                eh.ahead_ready = .{ false, false };
-                eh.ahead_err = null;
-                ahead = std.Thread.spawn(.{}, prompt.engramReadAhead, .{ eh, c, seq, start, n, @as(usize, 0) }) catch null;
+        if (!prompt.skip_engram) {
+            if (m.eh) |*eh| {
+                if (ahead != null and (eh.ahead_start != start or eh.ahead_n != n)) {
+                    ahead.?.join();
+                    ahead = null;
+                }
+                if (ahead == null) {
+                    eh.ahead_start = start;
+                    eh.ahead_n = n;
+                    eh.ahead_ready = .{ false, false };
+                    eh.ahead_err = null;
+                    ahead = std.Thread.spawn(.{}, prompt.engramReadAhead, .{ eh, c, seq, start, n, @as(usize, 0) }) catch null;
+                }
             }
         }
         // the one begun gather: the half queued last's (plus optional bf16 -> f32 unpack when TF_DS_COLL_DTYPE=bf16)
