@@ -1142,6 +1142,16 @@ pub fn embedSpans(e: *const Engine, ch: *Chunk) !void {
 }
 
 /// The streams' second buffer becomes the streams (hc_pre_pf wrote the posted ones there) and the old one the spare.
+/// A based segment's gathered post [world, n, D] compacted from src's [world, cap, D] rows r0..r0+n.
+fn hcCompact(e: *const Engine, ch: *const Chunk, src: u64, r0: usize, n: usize) !u64 {
+    if (n > ring_extra) return error.HcTooLong;
+    const d = e.c.hidden;
+    for (0..e.world) |q| {
+        try gpu.copyD2DAsync(e.d, e.s.handle, ch.hc_g + q * n * d * 4, src + (q * ch.n + r0) * d * 4, n * d * 4);
+    }
+    return ch.hc_g;
+}
+
 fn swapStreams(ch: *Chunk, src: u64) void {
     std.debug.assert(src == ch.h_alt);
     ch.h_alt = ch.h;
@@ -1153,6 +1163,30 @@ fn swapStreams(ch: *Chunk, src: u64) void {
 pub fn attnMixes(e: *const Engine, ch: *Chunk, li: usize) !void {
     const lay = e.w.layers[li];
     const c = e.c;
+    if (basedChunk(ch)) {
+        // each sequence segment's mixes and its post, M = the segment's rows (the single-sequence path's M)
+        const d = c.hidden;
+        const hrow = c.hc * d * 2;
+        const prow = c.hc * 4;
+        const combrow = c.hc * c.hc * 4;
+        const partrow = tri_basic.hc_blocks * 32 * 4;
+        var r0: usize = 0;
+        while (r0 < ch.n) {
+            const s = ch.rows.segAt(r0);
+            if (ch.pending) {
+                const g = try hcCompact(e, ch, ch.gm, r0, s.n);
+                _ = try tri_hc.hcPrePf(e.t, ch.h + r0 * hrow, lay.hc_attn[0], lay.hc_attn[1], lay.hc_attn[2], ch.pre + r0 * prow, lay.attn_norm, c.eps, c.hc_eps, c.hc_iters, ch.x + r0 * d * 2, ch.pre_a + r0 * prow, ch.post + r0 * prow, ch.comb + r0 * combrow, ch.part + r0 * partrow, .{ .gathered = g, .world = e.world, .h_out = ch.h_alt + r0 * hrow }, s.n, d);
+            } else {
+                try tri_basic.hcPre(e.t, ch.h + r0 * hrow, lay.hc_attn[0], lay.hc_attn[1], lay.hc_attn[2], ch.pre + r0 * prow, lay.attn_norm, c.eps, c.hc_eps, c.hc_iters, ch.x + r0 * d * 2, ch.pre_a + r0 * prow, ch.post + r0 * prow, ch.comb + r0 * combrow, ch.part + r0 * partrow, s.n, d);
+            }
+            r0 += s.n;
+        }
+        if (ch.pending) {
+            std.mem.swap(u64, &ch.h, &ch.h_alt);
+            ch.pending = false;
+        }
+        return;
+    }
     if (ch.pending) {
         const src = try tri_hc.hcPrePf(e.t, ch.h, lay.hc_attn[0], lay.hc_attn[1], lay.hc_attn[2], ch.pre, lay.attn_norm, c.eps, c.hc_eps, c.hc_iters, ch.x, ch.pre_a, ch.post, ch.comb, ch.part, .{ .gathered = ch.gm, .world = e.world, .h_out = ch.h_alt }, ch.n, c.hidden);
         swapStreams(ch, src);
@@ -1644,6 +1678,22 @@ pub fn gather(e: *const Engine, ch: *const Chunk, src: u64, dst: u64, site: coll
 pub fn ffnMixes(e: *const Engine, ch: *Chunk, li: usize) !void {
     const lay = e.w.layers[li];
     const c = e.c;
+    if (basedChunk(ch)) {
+        const d = c.hidden;
+        const hrow = c.hc * d * 2;
+        const prow = c.hc * 4;
+        const combrow = c.hc * c.hc * 4;
+        const partrow = tri_basic.hc_blocks * 32 * 4;
+        var r0: usize = 0;
+        while (r0 < ch.n) {
+            const s = ch.rows.segAt(r0);
+            const g = try hcCompact(e, ch, ch.ga, r0, s.n);
+            _ = try tri_hc.hcPrePf(e.t, ch.h + r0 * hrow, lay.hc_ffn[0], lay.hc_ffn[1], lay.hc_ffn[2], ch.pre_a + r0 * prow, lay.ffn_norm, c.eps, c.hc_eps, c.hc_iters, ch.x + r0 * d * 2, ch.pre_f + r0 * prow, ch.post + r0 * prow, ch.comb + r0 * combrow, ch.part + r0 * partrow, .{ .gathered = g, .world = e.world, .h_out = ch.h_alt + r0 * hrow }, s.n, d);
+            r0 += s.n;
+        }
+        std.mem.swap(u64, &ch.h, &ch.h_alt);
+        return;
+    }
     const src = try tri_hc.hcPrePf(e.t, ch.h, lay.hc_ffn[0], lay.hc_ffn[1], lay.hc_ffn[2], ch.pre_a, lay.ffn_norm, c.eps, c.hc_eps, c.hc_iters, ch.x, ch.pre_f, ch.post, ch.comb, ch.part, .{ .gathered = ch.ga, .world = e.world, .h_out = ch.h_alt }, ch.n, c.hidden);
     swapStreams(ch, src);
 }
