@@ -62,6 +62,82 @@ fn bf16Of(x: f32) u16 {
 
 /// --merge-bench N: two N-token prompts filled separately (the served one-sequence path) and once merged, with the
 /// deterministic Triton HC mix; compares the logits and reports the fill times.
+
+/// --attn-test: the aux sparse_attn determinism gate. Two identical 64- and 128-row launches (non-ring, no picks),
+/// compared bit for bit.
+fn attnTest(m: *dsv41.model.Model, w: anytype, a: std.mem.Allocator, rank: u32) !u8 {
+    const e = &m.eng;
+    const h = 32;
+    const hd = 512;
+    const window = 128;
+    const rows: usize = 128;
+    const q = try a.alloc(u16, rows * h * hd);
+    defer a.free(q);
+    const ws = try a.alloc(u16, (rows + window) * hd);
+    defer a.free(ws);
+    const pos = try a.alloc(i64, rows);
+    defer a.free(pos);
+    for (0..rows * h * hd) |i| q[i] = bf16Of(@as(f32, @floatFromInt((i * 7) % 37)) * 0.01 - 0.2);
+    for (0..(rows + window) * hd) |i| ws[i] = bf16Of(@as(f32, @floatFromInt((i * 11) % 41)) * 0.008 - 0.15);
+    for (0..rows) |i| pos[i] = @intCast(i);
+    const sink = try a.alloc(f32, h);
+    defer a.free(sink);
+    @memset(sink, 0);
+    const dev = struct {
+        fn take(md: *dsv41.model.Model, bytes: usize) !u64 {
+            return md.arena.take(bytes);
+        }
+    };
+    const dq = try dev.take(m, rows * h * hd * 2);
+    const dw = try dev.take(m, (rows + window) * hd * 2);
+    const dp = try dev.take(m, rows * 8);
+    const dsink = try dev.take(m, h * 4);
+    const dwlo = try dev.take(m, 8);
+    const o1 = try dev.take(m, rows * h * hd * 2);
+    const o2 = try dev.take(m, rows * h * hd * 2);
+    try dsv41.prompt.upload(e, dq, q.ptr, rows * h * hd * 2);
+    try dsv41.prompt.upload(e, dw, ws.ptr, (rows + window) * hd * 2);
+    try dsv41.prompt.upload(e, dp, pos.ptr, rows * 8);
+    try dsv41.prompt.upload(e, dsink, sink.ptr, h * 4);
+    var wlo: [1]i64 = .{0};
+    try dsv41.prompt.upload(e, dwlo, &wlo, 8);
+    const r64 = try a.alloc(u16, 64 * h * hd);
+    defer a.free(r64);
+    const r128 = try a.alloc(u16, rows * h * hd);
+    defer a.free(r128);
+    var exact64 = true;
+    var exact128 = true;
+    for ([_]usize{ 64, 128 }) |n| {
+        const args = dsv41.tri_attn.Attn{
+            .q = dq, .out = o1, .rows = n, .h = h, .hd = hd, .sink = dsink, .wsrc = dw, .wsrc_rows = n + window,
+            .wlo = dwlo, .ring = false, .comp = .none, .idx = dp, .n_idx = 0, .pos = dp, .scale = 0.044194173,
+            .window = window, .one_split = true, .parts = .{ .pm = 0, .pl = 0, .po = 0 },
+        };
+        _ = try dsv41.tri_attn.sparseAttn(e.t, args);
+        try e.s.synchronize();
+        var args2 = args;
+        args2.out = o2;
+        _ = try dsv41.tri_attn.sparseAttn(e.t, args2);
+        try e.s.synchronize();
+        if (n == 64) {
+            try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(r64), o1);
+            const s2 = try a.alloc(u16, 64 * h * hd);
+            defer a.free(s2);
+            try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(s2), o2);
+            exact64 = std.mem.eql(u8, std.mem.sliceAsBytes(r64), std.mem.sliceAsBytes(s2));
+        } else {
+            try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(r128), o1);
+            const s2 = try a.alloc(u16, rows * h * hd);
+            defer a.free(s2);
+            try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(s2), o2);
+            exact128 = std.mem.eql(u8, std.mem.sliceAsBytes(r128), std.mem.sliceAsBytes(s2));
+        }
+    }
+    try w.print("{{\"rank\": {d}, \"attn_test\": {{\"rows64_exact\": {}, \"rows128_exact\": {}}}}}\n", .{ rank, exact64, exact128 });
+    try w.flush();
+    return if (exact64 and exact128) 0 else 1;
+}
+
 fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator, rank: u32) !u8 {
     const e = &m.eng;
     if (len == 0 or len > e.c.window or 2 * len > m.ch.cap) return error.BadMergeBench;
@@ -706,6 +782,7 @@ pub fn main(init: std.process.Init) !u8 {
     var merge_test: ?usize = null; // --merge-test N: two N-token prompts, separate vs merged, then exit
     var hc_test = false; // --hc-test 1: the aux hcMixPf same-input/row-count gate
     var merge_bench: ?usize = null; // --merge-bench N: separate vs merged N-token prompts, timed
+    var attn_test = false; // --attn-test 1: the aux sparse_attn determinism gate
     var ai: usize = 8;
     while (ai + 1 < args.len) : (ai += 2) {
         const key = args[ai];
@@ -750,6 +827,8 @@ pub fn main(init: std.process.Init) !u8 {
             hc_test = !std.mem.eql(u8, val, "0");
         } else if (std.mem.eql(u8, key, "--merge-bench")) {
             merge_bench = try std.fmt.parseInt(usize, val, 10);
+        } else if (std.mem.eql(u8, key, "--attn-test")) {
+            attn_test = !std.mem.eql(u8, val, "0");
         } else if (std.mem.eql(u8, key, "--rdma")) {
             o.rdma_devices = val;
         } else if (std.mem.eql(u8, key, "--profile")) {
@@ -801,6 +880,15 @@ pub fn main(init: std.process.Init) !u8 {
     // engram_aio (rank-local: --side, --aio; engram_aio only with the Engram tables)
     try w.print("{{\"rank\": {d}, \"loaded_s\": {d:.1}, \"pool\": {d}, \"context\": {d}, \"drafts\": {}, \"arena_used\": {d}, \"arena_reserved\": {d}, \"replay_floor\": {}, \"side\": {}, \"engram_aio\": {}}}\n", .{ o.rank, seconds(t0, io), o.pool, m.context_cap, m.drafting(), m.arena.used, m.arena.reserved, dsv41.prompt.replay_floor, o.side, m.aio != null });
     try w.flush();
+
+    if (attn_test) {
+        const code = attnTest(m, w, a, o.rank) catch |err| {
+            try w.print("{{\"rank\": {d}, \"attn_test_error\": \"{s}\"}}\n", .{ o.rank, @errorName(err) });
+            try w.flush();
+            std.c._exit(1);
+        };
+        std.c._exit(code);
+    }
 
     if (merge_bench) |len| {
         const code = mergeBench(m, len, w, a, o.rank) catch |err| {
