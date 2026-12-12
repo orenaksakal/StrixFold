@@ -328,8 +328,8 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     defer a.free(ref_co);
     const mer_co = try a.alloc(f32, hc * hc);
     defer a.free(mer_co);
-    const sn_a = dsv41.prompt.HcSnap{ .layer = 0, .row = len - 1, .h = ref_hi, .pre = ref_pi, .part = ref_parti, .x = ref_xo, .prea = ref_pao, .post = ref_po, .comb = ref_co };
-    const sn_m = dsv41.prompt.HcSnap{ .layer = 0, .row = len - 1, .h = mer_hi, .pre = mer_pi, .part = mer_parti, .x = mer_xo, .prea = mer_pao, .post = mer_po, .comb = mer_co };
+    var sn_a = dsv41.prompt.HcSnap{ .layer = 0, .row = len - 1, .h = ref_hi, .pre = ref_pi, .part = ref_parti, .x = ref_xo, .prea = ref_pao, .post = ref_po, .comb = ref_co };
+    var sn_m = dsv41.prompt.HcSnap{ .layer = 0, .row = len - 1, .h = mer_hi, .pre = mer_pi, .part = mer_parti, .x = mer_xo, .prea = mer_pao, .post = mer_po, .comb = mer_co };
     const ref_hp = try a.alloc(u16, hcd);
     defer a.free(ref_hp);
     const mer_hp = try a.alloc(u16, hcd);
