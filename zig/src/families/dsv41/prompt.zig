@@ -895,6 +895,34 @@ pub const Caches = struct {
     }
 };
 
+/// The per-row cache sets a batched prompt pass selects with RowMap.cache: one Caches (a pool view) per sequence.
+pub const CacheSet = struct {
+    sets: []Caches,
+
+    pub fn init(gpa: std.mem.Allocator, n: usize) !CacheSet {
+        return .{ .sets = try gpa.alloc(Caches, n) };
+    }
+
+    pub fn deinit(self: *CacheSet, gpa: std.mem.Allocator) void {
+        gpa.free(self.sets);
+        self.* = .{ .sets = &.{} };
+    }
+
+    pub fn at(self: *const CacheSet, cache: i32) *const Caches {
+        std.debug.assert(cache >= 0 and @as(usize, @intCast(cache)) < self.sets.len);
+        return &self.sets[@intCast(cache)];
+    }
+};
+
+test "CacheSet: RowMap.cache selects the row's cache set" {
+    var cs = try CacheSet.init(std.testing.allocator, 2);
+    defer cs.deinit(std.testing.allocator);
+    cs.sets[0].cap = 1;
+    cs.sets[1].cap = 2;
+    try std.testing.expectEqual(@as(usize, 1), cs.at(0).cap);
+    try std.testing.expectEqual(@as(usize, 2), cs.at(1).cap);
+}
+
 /// What one forward carries from layer to layer (model.py _forward_k's `shared`): the latest kv-source layer, and the
 /// latest indexer's selection (in the chunk's cidx, kk a row).
 pub const Shared = struct { kv_layer: ?usize = null, kk: ?usize = null, pool: bool = false };
