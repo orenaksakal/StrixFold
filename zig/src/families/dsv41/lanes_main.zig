@@ -192,6 +192,11 @@ fn hcTest(m: *dsv41.model.Model, w: anytype, a: std.mem.Allocator, rank: u32) !u
     return if (same and rows_ok) 0 else 1;
 }
 
+fn zeroPart(m: *dsv41.model.Model, rows: usize) !void {
+    const stride: usize = dsv41.tri_basic.hc_blocks * 32 * 4;
+    try dsv41.prompt.fill(&m.eng, m.ch.part, 0, rows * stride);
+}
+
 fn bf16f(x: u16) f32 {
     return @bitCast(@as(u32, x) << 16);
 }
@@ -343,6 +348,7 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     m.ahead = null;
     if (m.eh) |*eh| eh.ahead_ready = .{ false, false };
     dsv41.prompt.prompt_batch = false;
+    try zeroPart(m, 2 * len);
     dsv41.prompt.trace = &t_a;
     dsv41.prompt.stage_attn = &st_a;
     dsv41.prompt.stage_gather = &g_a;
@@ -370,6 +376,7 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     m.ahead = null;
     if (m.eh) |*eh| eh.ahead_ready = .{ false, false };
     dsv41.prompt.prompt_batch = true;
+    try zeroPart(m, 2 * len);
     try m.fillBegin(0, 0);
     _ = try m.fillChunk(ids_a, 0, len, 0, false);
     try m.stream.synchronize();
@@ -377,6 +384,7 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     if (m.ahead) |th| th.join();
     m.ahead = null;
     if (m.eh) |*eh| eh.ahead_ready = .{ false, false };
+    try zeroPart(m, 2 * len);
     dsv41.prompt.trace = &t_b;
     try m.fillBegin(1, base_b);
     _ = try m.fillChunk(ids_b, 0, len, 0, false);
@@ -384,6 +392,7 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     dsv41.prompt.trace = null;
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_b), m.promptLogits());
     dsv41.prompt.prompt_batch = true;
+    try zeroPart(m, 2 * len);
     dsv41.prompt.trace = &t_m;
     dsv41.prompt.stage_attn = &st_m;
     dsv41.prompt.stage_gather = &g_m;
