@@ -197,13 +197,15 @@ pub fn overlap(sp: Span, start: usize, n: usize) ?[2]usize {
 
 /// The per-row mapping a batched prompt pass needs: the row's sequence, its first position, the row's position and the
 /// cache set it resumes. The one-sequence path fills every row with seq 0, start ch.start, cache 0.
-pub const Row = struct { seq: i32, start: i64, pos: i64, cache: i32 };
+pub const Row = struct { seq: i32, start: i64, pos: i64, cache: i32, slot: i32, base: i64 };
 
 pub const RowMap = struct {
     seq: []i32,
     start: []i64,
     pos: []i64,
     cache: []i32,
+    slot: []i32,
+    base: []i64,
     n: usize = 0,
     cap: usize = 0,
 
@@ -215,7 +217,11 @@ pub const RowMap = struct {
         const pos = try gpa.alloc(i64, cap);
         errdefer gpa.free(pos);
         const cache = try gpa.alloc(i32, cap);
-        return .{ .seq = seq, .start = start, .pos = pos, .cache = cache, .cap = cap };
+        errdefer gpa.free(cache);
+        const slot = try gpa.alloc(i32, cap);
+        errdefer gpa.free(slot);
+        const base = try gpa.alloc(i64, cap);
+        return .{ .seq = seq, .start = start, .pos = pos, .cache = cache, .slot = slot, .base = base, .cap = cap };
     }
 
     pub fn deinit(self: *RowMap, gpa: std.mem.Allocator) void {
@@ -223,49 +229,95 @@ pub const RowMap = struct {
         gpa.free(self.start);
         gpa.free(self.pos);
         gpa.free(self.cache);
-        self.* = .{ .seq = &.{}, .start = &.{}, .pos = &.{}, .cache = &.{} };
+        gpa.free(self.slot);
+        gpa.free(self.base);
+        self.* = .{ .seq = &.{}, .start = &.{}, .pos = &.{}, .cache = &.{}, .slot = &.{}, .base = &.{} };
     }
 
     pub fn reset(self: *RowMap) void {
         self.n = 0;
     }
 
-    /// One sequence: every row starts at `start`, its position is `start + i`, cache 0.
+    /// One sequence in pool slot 0 from extent 0: every row starts at `start`, its position is `start + i`, cache 0.
     pub fn single(self: *RowMap, start: usize, rows: usize) !void {
-        self.reset();
-        try self.append(0, start, 0, rows);
+        try self.singleAt(start, 0, 0, rows);
     }
 
-    pub fn append(self: *RowMap, seq: i32, start: usize, cache: i32, rows: usize) !void {
+    /// One sequence in pool `slot` from extent `base` (its cache view is set 0).
+    pub fn singleAt(self: *RowMap, start: usize, slot: i32, base: i64, rows: usize) !void {
+        self.reset();
+        try self.append(0, start, 0, slot, base, rows);
+    }
+
+    /// `rows` rows of `seq` from position `start`, their cache view `cache`, their stream's pool slot and extent base.
+    pub fn append(self: *RowMap, seq: i32, start: usize, cache: i32, slot: i32, base: i64, rows: usize) !void {
         if (self.n + rows > self.cap) return error.RowMapTooLong;
         for (0..rows) |i| {
             self.seq[self.n + i] = seq;
             self.start[self.n + i] = @intCast(start);
             self.pos[self.n + i] = @intCast(start + i);
             self.cache[self.n + i] = cache;
+            self.slot[self.n + i] = slot;
+            self.base[self.n + i] = base;
         }
         self.n += rows;
     }
 
     pub fn at(self: *const RowMap, i: usize) Row {
         std.debug.assert(i < self.n);
-        return .{ .seq = self.seq[i], .start = self.start[i], .pos = self.pos[i], .cache = self.cache[i] };
+        return .{ .seq = self.seq[i], .start = self.start[i], .pos = self.pos[i], .cache = self.cache[i], .slot = self.slot[i], .base = self.base[i] };
     }
 };
+
+/// The attention's per-row bases (round.setGlue's vectors) for rows [at, at + wb.len): wbase = slot * ring rows,
+/// cbase = the stream's extent base (ratio 1) or base / 2 (ratio 2), rslot = wbase + pos % ring rows.
+pub fn rowBases(rows: *const RowMap, at: usize, ring_rows: usize, wbase: []i64, cb1: []i64, cb2: []i64, rslot: []i64) void {
+    const rs: i64 = @intCast(ring_rows);
+    std.debug.assert(at + wbase.len <= rows.n and cb1.len >= wbase.len and cb2.len >= wbase.len and rslot.len >= wbase.len);
+    for (wbase, 0..) |*w, i| {
+        const r = at + i;
+        const slot: i64 = rows.slot[r];
+        const pos: i64 = rows.pos[r];
+        w.* = slot * rs;
+        cb1[i] = rows.base[r];
+        cb2[i] = @divFloor(rows.base[r], 2);
+        rslot[i] = slot * rs + @mod(pos, rs);
+    }
+}
 
 test "RowMap: one sequence and two appended sequences" {
     var rows = try RowMap.init(std.testing.allocator, 8);
     defer rows.deinit(std.testing.allocator);
     try rows.single(4, 3);
     try std.testing.expectEqual(@as(usize, 3), rows.n);
-    try std.testing.expectEqual(Row{ .seq = 0, .start = 4, .pos = 4, .cache = 0 }, rows.at(0));
+    try std.testing.expectEqual(Row{ .seq = 0, .start = 4, .pos = 4, .cache = 0, .slot = 0, .base = 0 }, rows.at(0));
     try std.testing.expectEqual(@as(i64, 6), rows.at(2).pos);
-    try rows.append(1, 10, 2, 2);
-    try rows.append(2, 20, 3, 2);
+    try rows.append(1, 10, 2, 1, 4096, 2);
+    try rows.append(2, 20, 3, 2, 8192, 2);
     try std.testing.expectEqual(@as(usize, 7), rows.n);
-    try std.testing.expectEqual(Row{ .seq = 1, .start = 10, .pos = 10, .cache = 2 }, rows.at(3));
-    try std.testing.expectEqual(Row{ .seq = 2, .start = 20, .pos = 21, .cache = 3 }, rows.at(6));
-    try std.testing.expectError(error.RowMapTooLong, rows.append(3, 30, 0, 2));
+    try std.testing.expectEqual(Row{ .seq = 1, .start = 10, .pos = 10, .cache = 2, .slot = 1, .base = 4096 }, rows.at(3));
+    try std.testing.expectEqual(Row{ .seq = 2, .start = 20, .pos = 21, .cache = 3, .slot = 2, .base = 8192 }, rows.at(6));
+    try std.testing.expectError(error.RowMapTooLong, rows.append(3, 30, 0, 0, 0, 2));
+}
+
+test "rowBases: two sequences' slots, extents and ring positions" {
+    var rows = try RowMap.init(std.testing.allocator, 4);
+    defer rows.deinit(std.testing.allocator);
+    try rows.singleAt(4, 0, 0, 2);
+    try rows.append(1, 10, 1, 2, 4096, 2);
+    var wb: [4]i64 = undefined;
+    var c1: [4]i64 = undefined;
+    var c2: [4]i64 = undefined;
+    var rs: [4]i64 = undefined;
+    rowBases(&rows, 0, 128, &wb, &c1, &c2, &rs);
+    try std.testing.expectEqual(@as(i64, 0), wb[0]);
+    try std.testing.expectEqual(@as(i64, 0), c1[0]);
+    try std.testing.expectEqual(@as(i64, 4), rs[0]);
+    try std.testing.expectEqual(@as(i64, 256), wb[2]);
+    try std.testing.expectEqual(@as(i64, 4096), c1[2]);
+    try std.testing.expectEqual(@as(i64, 2048), c2[2]);
+    try std.testing.expectEqual(@as(i64, 256 + 10), rs[2]);
+    try std.testing.expectEqual(@as(i64, 256 + 11), rs[3]);
 }
 
 /// TF_DS_PROMPT_BATCH=1: a prompt pass may carry rows from more than one sequence (default off: one sequence).
@@ -300,6 +352,9 @@ pub const Chunk = struct {
     q: u64, // bf16 [cap, heads, head_dim]
     wsrc: u64, // bf16 [window - 1 + cap, head_dim]
     wlo: u64, // int64 [1]
+    wbase: u64 = 0, // int64 [cap]: a batched row's ring base, slot * ring rows (TF_DS_PROMPT_BATCH)
+    cb1: u64 = 0, // int64 [cap]: its compressed base, ratio 1 (the extent base)
+    cb2: u64 = 0, // int64 [cap]: its compressed base, ratio 2 (base / 2)
     o: u64, // bf16 [cap, heads, head_dim]
     u: u64, // bf16 [cap, groups * o_lora]
     pa: u64, // fp32 [cap, D]: the attention partial
@@ -461,6 +516,9 @@ pub const Chunk = struct {
         ch.q = if (scratch) |o| o.q else try a.take(cap * hl * hd * 2);
         ch.wsrc = if (scratch) |o| o.wsrc else try a.take((c.window - 1 + cap) * hd * 2);
         ch.wlo = if (scratch) |o| o.wlo else try a.take(8);
+        ch.wbase = if (scratch) |o| o.wbase else try a.take(cap * 8);
+        ch.cb1 = if (scratch) |o| o.cb1 else try a.take(cap * 8);
+        ch.cb2 = if (scratch) |o| o.cb2 else try a.take(cap * 8);
         ch.o = if (scratch) |o| o.o else try a.take(cap * hl * hd * 2);
         ch.u = if (scratch) |o| o.u else try a.take(cap * groups * o_lora * 2);
         ch.neg = if (scratch) |o| o.neg else try a.take(cap * 8);
@@ -930,18 +988,44 @@ pub const Shared = struct { kv_layer: ?usize = null, kk: ?usize = null, pool: bo
 /// The chunk's rows: token ids at positions start .., their streams h [n, hc, D] (every stream the token's embedding
 /// row) and pre [n, hc] = (1, 0, 0, 0): embed_init, the bytes of forward()'s embedding rows expanded over the streams.
 pub fn begin(e: *const Engine, ch: *Chunk, ids: []const i64, start: usize, host_pos: []i64) !void {
+    return beginAt(e, ch, ids, start, host_pos, 0, 0);
+}
+
+/// begin() for a pass in pool `slot` from extent `base` (TF_DS_PROMPT_BATCH: the rows' cache bases).
+pub fn beginAt(e: *const Engine, ch: *Chunk, ids: []const i64, start: usize, host_pos: []i64, slot: usize, base: usize) !void {
     const n = ids.len;
     if (n > ch.cap or host_pos.len < n) return error.ChunkTooLong;
     ch.n = n;
     ch.start = start;
     ch.pending = false;
     if (std.c.getenv("TF_DS_PROMPT_BATCH")) |v| prompt_batch = !std.mem.eql(u8, std.mem.span(v), "0");
-    if (prompt_batch) try ch.rows.single(ch.start, n);
+    if (prompt_batch) {
+        try ch.rows.singleAt(ch.start, @intCast(slot), @intCast(base), n);
+        try uploadRowBases(e, ch);
+    }
     for (host_pos[0..n], 0..) |*p, i| p.* = @intCast(start + i);
     try upload(e, ch.ids, ids.ptr, n * 8);
     ch.pos = ch.pos0;
     try upload(e, ch.pos, host_pos.ptr, n * 8);
     try tri_basic.embedInit(e.t, e.w.embed, ch.ids, ch.h, ch.pre, n, e.c.hidden, e.c.hc);
+}
+
+/// The rows' attention bases (rowBases) into ch.wbase / cb1 / cb2 / rslot, 256 rows an upload.
+fn uploadRowBases(e: *const Engine, ch: *const Chunk) !void {
+    const rows = &ch.rows;
+    const rs = e.c.window + ring_extra;
+    var wb: [256]i64 = undefined;
+    var c1: [256]i64 = undefined;
+    var c2: [256]i64 = undefined;
+    var rsl: [256]i64 = undefined;
+    var i: usize = 0;
+    while (i < rows.n) : (i += wb.len) {
+        const m = @min(wb.len, rows.n - i);
+        rowBases(rows, i, rs, wb[0..m], c1[0..m], c2[0..m], rsl[0..m]);
+        try upload(e, ch.wbase + i * 8, &wb, m * 8);
+        try upload(e, ch.cb1 + i * 8, &c1, m * 8);
+        try upload(e, ch.cb2 + i * 8, &c2, m * 8);
+    }
 }
 
 /// merge_image_embeddings on the chunk: each span row's embedding (in every one of the hc streams) replaced by its

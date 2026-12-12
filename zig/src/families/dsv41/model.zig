@@ -290,6 +290,7 @@ pub const Model = struct {
     read_ready: VerifyRead = .none, // set by verify when ev_head completed argmax or logits readback
     // the stream a fill is running: its slot and its view of the caches (its extent from base)
     fill_slot: usize = 0,
+    fill_base: usize = 0,
     // the prompt a fill's chunks come from (the caller's, set for the fill) and the thread reading the next chunk's
     // Engram rows during this one (fillChunk), joined before the prompt can change (joinAhead)
     fill_seq: []const i32 = &.{},
@@ -1126,6 +1127,7 @@ pub const Model = struct {
         m.view = try m.caches.view(&m.eng, slot, base);
         for (m.rings, m.ring_view) |r, *v| v.* = r + slot * m.eng.ringBytes();
         m.fill_slot = slot;
+        m.fill_base = base;
     }
 
     /// The prompt's chunk of n rows from position `start` (seq: the stream's ids through the chunk's end) through every
@@ -1175,7 +1177,7 @@ pub const Model = struct {
         var shared: prompt.Shared = .{};
         const pt = m.ptimer;
         if (pt) |t| try t.mark(m.stream, .start);
-        try prompt.begin(e, ch, m.ids64[0..n], start, m.host_pos);
+        try prompt.beginAt(e, ch, m.ids64[0..n], start, m.host_pos, m.fill_slot, m.fill_base);
         if (ch.spans.len > 0) try prompt.embedSpans(e, ch);
         if (pt) |t| try t.mark(m.stream, .embed);
         const taps = m.dr != null;
@@ -1313,8 +1315,8 @@ pub const Model = struct {
         for (0..n) |j| m.ids64[j] = if (seq[start + j] < 0) image_id else seq[start + j];
         hs[1].spans = hs[0].spans;
         hs[1].img_rows = hs[0].img_rows;
-        try prompt.begin(e, hs[0], m.ids64[0..s], start, m.host_pos[0..s]);
-        try prompt.begin(e, hs[1], m.ids64[s..n], start + s, m.host_pos[s..n]);
+        try prompt.beginAt(e, hs[0], m.ids64[0..s], start, m.host_pos[0..s], m.fill_slot, m.fill_base);
+        try prompt.beginAt(e, hs[1], m.ids64[s..n], start + s, m.host_pos[s..n], m.fill_slot, m.fill_base);
         for (hs) |ch| if (ch.spans.len > 0) try prompt.embedSpans(e, ch);
         var sh: [2]prompt.Shared = .{ .{}, .{} };
         const taps = m.dr != null;
