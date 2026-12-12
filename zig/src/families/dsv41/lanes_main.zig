@@ -124,6 +124,13 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     try m.fillMerged(ids_a, ids_b, 0, 0, 1, base_b);
     try m.stream.synchronize();
     dsv41.prompt.trace = null;
+    const ids_got = try a.alloc(i64, 2 * len);
+    defer a.free(ids_got);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ids_got), m.ch.ids);
+    var ids_ok = true;
+    for (0..len) |i| {
+        if (ids_got[i] != ids_a[i] or ids_got[len + i] != ids_b[i]) ids_ok = false;
+    }
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(got_a), m.ch.head_b);
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(got_b), m.ch.head_g);
     const a_ok = std.mem.eql(u8, std.mem.sliceAsBytes(ref_a), std.mem.sliceAsBytes(got_a));
@@ -167,7 +174,8 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
             fmax = d;
         }
     }
-    try w.print("{{\"rank\": {d}, \"merge_test\": {{\"len\": {d}, \"a_exact\": {}, \"b_exact\": {}, \"a_argmax\": {d}, \"a_ref_argmax\": {d}, \"b_argmax\": {d}, \"b_ref_argmax\": {d}, \"a_maxdiff\": {d:.6}, \"b_maxdiff\": {d:.6}, \"on_exact\": {}, \"on_maxdiff\": {d:.6}, \"trace_steps\": {d}, \"trace_first\": {}, \"trace_maxdiff\": {d:.6}, \"emb_vs_b\": {d:.6}}}}}\n", .{ rank, len, a_ok, b_ok, amax, armax, bmax, brmax, adiff, bdiff, std.mem.eql(u8, std.mem.sliceAsBytes(ref_on), std.mem.sliceAsBytes(ref_a)), ondiff, steps, first orelse 9999, fmax, emb_b });
+    try w.print("{{\"rank\": {d}, \"merge_test\": {{\"len\": {d}, \"a_exact\": {}, \"b_exact\": {}, \"a_argmax\": {d}, \"a_ref_argmax\": {d}, \"b_argmax\": {d}, \"b_ref_argmax\": {d}, \"a_maxdiff\": {d:.6}, \"b_maxdiff\": {d:.6}, \"on_exact\": {}, \"on_maxdiff\": {d:.6}, \"trace_steps\": {d}, \"trace_first\": {}, \"trace_maxdiff\": {d:.6}, \"emb_vs_b\": {d:.6}, \"ids_ok\": {d}}}}}
+", .{ rank, len, a_ok, b_ok, amax, armax, bmax, brmax, adiff, bdiff, std.mem.eql(u8, std.mem.sliceAsBytes(ref_on), std.mem.sliceAsBytes(ref_a)), ondiff, steps, first orelse 9999, fmax, emb_b, @intFromBool(ids_ok) });
     try w.flush();
     return if (a_ok and b_ok) 0 else 1;
 }
