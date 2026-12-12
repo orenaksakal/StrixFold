@@ -1346,7 +1346,7 @@ pub fn attention(e: *const Engine, ch: *Chunk, cs: *const Caches, sh: *Shared, l
                 var idx: [256]i64 = undefined;
                 const slot: usize = @intCast(s.slot);
                 const ring_s = ring + slot * e.ringBytes();
-                for (0..keep) |j| idx[j] = @intCast(slot * ring_rows + (start + s.n - keep + j) % ring_rows);
+                for (0..keep) |j| idx[j] = @intCast((start + s.n - keep + j) % ring_rows);
                 try upload(e, ch.ring_idx, &idx, keep * 8);
                 try e.ops.scatterRows(e.s, ch.wsrc + (off + start - lo + s.n - keep) * hd * 2, hd * 2, ch.ring_idx, ring_s, hd * 2, hd * 2, keep);
             }
