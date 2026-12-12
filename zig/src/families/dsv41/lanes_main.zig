@@ -307,8 +307,8 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     defer a.free(ref_pp);
     const mer_pp = try a.alloc(f32, hc);
     defer a.free(mer_pp);
-    var sp_a = dsv41.prompt.StagePre{ .row = len - 1, .h = ref_hp, .pre = ref_pp };
-    var sp_m = dsv41.prompt.StagePre{ .row = len - 1, .h = mer_hp, .pre = mer_pp };
+    var spr_a = dsv41.prompt.StagePre{ .row = len - 1, .h = ref_hp, .pre = ref_pp };
+    var spr_m = dsv41.prompt.StagePre{ .row = len - 1, .h = mer_hp, .pre = mer_pp };
     var g_a = dsv41.prompt.StageGather{ .layer = 0, .row = len - 1, .out = ref_ga };
     var g_m = dsv41.prompt.StageGather{ .layer = 0, .row = len - 1, .out = mer_ga };
     dsv41.prompt.prompt_batch = false;
@@ -318,7 +318,7 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     dsv41.prompt.stage_attn = &st_a;
     dsv41.prompt.stage_gather = &g_a;
     dsv41.prompt.stage_x = &sx_a;
-    dsv41.prompt.stage_pre = &sp_a;
+    dsv41.prompt.stage_pre = &spr_a;
     dsv41.prompt.trace = &tr_a;
     dsv41.prompt.stage_state = &ss_a;
     try m.fillBegin(0, 0);
@@ -373,7 +373,7 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     dsv41.prompt.stage_attn = &st_m;
     dsv41.prompt.stage_gather = &g_m;
     dsv41.prompt.stage_x = &sx_m;
-    dsv41.prompt.stage_pre = &sp_m;
+    dsv41.prompt.stage_pre = &spr_m;
     dsv41.prompt.trace = &tr_m;
     dsv41.prompt.stage_state = &ss_m;
     try m.fillMerged(ids_a, ids_b, 0, 0, 1, base_b);
