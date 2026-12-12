@@ -1266,6 +1266,7 @@ pub const Model = struct {
             try prompt.stageState(e, &m.ch, li);
             try prompt.moe(e, &m.ch, li);
             try prompt.stageFfnMoe(e, &m.ch, li);
+            try prompt.stageRoute(e, &m.ch, li);
             if (prompt.bench_sync >= 3) try m.stream.synchronize();
             try prompt.stageMoe19(e, &m.ch, li);
             try prompt.gather(e, &m.ch, m.ch.moeOut(e), m.ch.gm, .at(.prompt_moe, li));
@@ -1389,6 +1390,7 @@ pub const Model = struct {
             if (pt) |t| try t.mark(m.stream, .mix_ffn);
             try prompt.moe(e, ch, li);
             try prompt.stageFfnMoe(e, ch, li);
+            try prompt.stageRoute(e, ch, li);
             if (prompt.bench_sync >= 3) try m.stream.synchronize();
             try prompt.stageMoe19(e, ch, li);
             if (pt) |t| try t.mark(m.stream, .moe);

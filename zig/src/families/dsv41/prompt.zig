@@ -2446,6 +2446,19 @@ pub fn stageGm(e: *const Engine, ch: *const Chunk, li: usize) !void {
     try e.s.synchronize();
 }
 
+pub const StageRoute = struct { layer: usize, row: usize, pick: []i32, wts: []f32 };
+pub var stage_route: ?*StageRoute = null;
+pub fn stageRoute(e: *const Engine, ch: *const Chunk, li: usize) !void {
+    const s = stage_route orelse return;
+    if (li != s.layer) return;
+    const sl = e.slots();
+    if (s.pick.len < sl or s.wts.len < sl) return error.TraceFull;
+    try e.s.synchronize();
+    try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.pick[0..sl]), ch.pick + s.row * sl * 4);
+    try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.wts[0..sl]), ch.wts + s.row * sl * 4);
+    try e.s.synchronize();
+}
+
 pub const StageState = struct { layer: usize, row: usize, pre: []f32, prea: []f32, post: []f32, comb: []f32, part: []f32, pre19: []f32, post19: []f32, post19_done: bool = false };
 pub var stage_state: ?*StageState = null;
 pub fn stageState(e: *const Engine, ch: *const Chunk, li: usize) !void {

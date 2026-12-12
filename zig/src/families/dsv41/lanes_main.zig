@@ -230,6 +230,7 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     // A and B separately (the served path), then merged once, each synchronized
     dsv41.prompt.prompt_batch = false;
     try zeroPart(m, 2 * len);
+    dsv41.prompt.stage_route = &sr_a;
     try m.fillBegin(0, 0);
     _ = try m.fillChunk(ids_a, 0, len, 0, false);
     try m.stream.synchronize();
@@ -237,6 +238,16 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     try zeroPart(m, 2 * len);
     const compact_a = try a.alloc(f32, count);
     defer a.free(compact_a);
+    const r_pick = try a.alloc(i32, e.slots());
+    defer a.free(r_pick);
+    const m_pick = try a.alloc(i32, e.slots());
+    defer a.free(m_pick);
+    const r_wts = try a.alloc(f32, e.slots());
+    defer a.free(r_wts);
+    const m_wts = try a.alloc(f32, e.slots());
+    defer a.free(m_wts);
+    var sr_a = dsv41.prompt.StageRoute{ .layer = 0, .row = len - 1, .pick = r_pick, .wts = r_wts };
+    var sr_m = dsv41.prompt.StageRoute{ .layer = 0, .row = len - 1, .pick = m_pick, .wts = m_wts };
     dsv41.prompt.prompt_batch = true;
     dsv41.prompt.force_compact = true;
     try m.fillBegin(0, 0);
@@ -252,8 +263,10 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_b), m.promptLogits());
     dsv41.prompt.prompt_batch = true;
     try zeroPart(m, 2 * len);
+    dsv41.prompt.stage_route = &sr_m;
     try m.fillMerged(ids_a, ids_b, 0, 0, 1, base_b);
     try m.stream.synchronize();
+    dsv41.prompt.stage_route = null;
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(got_a), m.ch.head_b);
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(got_b), m.ch.head_g);
     const exact = std.mem.eql(u8, std.mem.sliceAsBytes(ref_a), std.mem.sliceAsBytes(got_a)) and
@@ -283,7 +296,7 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     }
     sep_ms /= @as(f64, @floatFromInt(rounds));
     mer_ms /= @as(f64, @floatFromInt(rounds));
-    try w.print("{{\"rank\": {d}, \"merge_bench\": {{\"len\": {d}, \"separate_ms\": {d:.3}, \"merged_ms\": {d:.3}, \"speedup\": {d:.3}, \"exact\": {}, \"sync\": {}, \"compact_exact\": {}}}}}\n", .{ rank, len, sep_ms, mer_ms, sep_ms / mer_ms, exact, dsv41.prompt.bench_sync, compact_exact });
+    try w.print("{{\"rank\": {d}, \"merge_bench\": {{\"len\": {d}, \"separate_ms\": {d:.3}, \"merged_ms\": {d:.3}, \"speedup\": {d:.3}, \"exact\": {}, \"sync\": {}, \"compact_exact\": {}, \"pick_exact\": {}, \"wts_max\": {d:.6}}}}}\n", .{ rank, len, sep_ms, mer_ms, sep_ms / mer_ms, exact, dsv41.prompt.bench_sync, compact_exact, pick_exact, wts_max });
     try w.flush();
     return if (exact) 0 else 1;
 }
