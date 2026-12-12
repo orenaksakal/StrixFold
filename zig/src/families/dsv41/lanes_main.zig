@@ -91,13 +91,21 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     const b_ok = std.mem.eql(u8, std.mem.sliceAsBytes(ref_b), std.mem.sliceAsBytes(got_b));
     var amax: usize = 0;
     var bmax: usize = 0;
+    var armax: usize = 0;
+    var brmax: usize = 0;
+    var adiff: f32 = 0;
+    var bdiff: f32 = 0;
     for (got_a, 0..) |v, i| {
         if (v > got_a[amax]) amax = i;
+        if (ref_a[i] > ref_a[armax]) armax = i;
+        adiff = @max(adiff, @abs(v - ref_a[i]));
     }
     for (got_b, 0..) |v, i| {
         if (v > got_b[bmax]) bmax = i;
+        if (ref_b[i] > ref_b[brmax]) brmax = i;
+        bdiff = @max(bdiff, @abs(v - ref_b[i]));
     }
-    try w.print("{{\"rank\": {d}, \"merge_test\": {{\"len\": {d}, \"a_exact\": {}, \"b_exact\": {}, \"a_argmax\": {d}, \"b_argmax\": {d}, \"a_first\": {d:.6}, \"b_first\": {d:.6}}}}}\n", .{ rank, len, a_ok, b_ok, amax, bmax, got_a[0], got_b[0] });
+    try w.print("{{\"rank\": {d}, \"merge_test\": {{\"len\": {d}, \"a_exact\": {}, \"b_exact\": {}, \"a_argmax\": {d}, \"a_ref_argmax\": {d}, \"b_argmax\": {d}, \"b_ref_argmax\": {d}, \"a_maxdiff\": {d:.6}, \"b_maxdiff\": {d:.6}, \"a_first\": {d:.6}, \"b_first\": {d:.6}}}}}\n", .{ rank, len, a_ok, b_ok, amax, armax, bmax, brmax, adiff, bdiff, got_a[0], got_b[0] });
     try w.flush();
     return if (a_ok and b_ok) 0 else 1;
 }
@@ -241,7 +249,7 @@ pub fn main(init: std.process.Init) !u8 {
             rank1_leaving = true;
             return code;
         }
-        return code;
+        std.c._exit(code); // the test's teardown can fault (the dlopened runtime's fini list); the logits are out
     }
 
     if (o.rank != 0) {
