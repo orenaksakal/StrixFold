@@ -174,8 +174,7 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
             fmax = d;
         }
     }
-    try w.print("{{\"rank\": {d}, \"merge_test\": {{\"len\": {d}, \"a_exact\": {}, \"b_exact\": {}, \"a_argmax\": {d}, \"a_ref_argmax\": {d}, \"b_argmax\": {d}, \"b_ref_argmax\": {d}, \"a_maxdiff\": {d:.6}, \"b_maxdiff\": {d:.6}, \"on_exact\": {}, \"on_maxdiff\": {d:.6}, \"trace_steps\": {d}, \"trace_first\": {}, \"trace_maxdiff\": {d:.6}, \"emb_vs_b\": {d:.6}, \"ids_ok\": {d}}}}}
-", .{ rank, len, a_ok, b_ok, amax, armax, bmax, brmax, adiff, bdiff, std.mem.eql(u8, std.mem.sliceAsBytes(ref_on), std.mem.sliceAsBytes(ref_a)), ondiff, steps, first orelse 9999, fmax, emb_b, @intFromBool(ids_ok) });
+    try w.print("{{\"rank\": {d}, \"merge_test\": {{\"len\": {d}, \"a_exact\": {}, \"b_exact\": {}, \"a_argmax\": {d}, \"a_ref_argmax\": {d}, \"b_argmax\": {d}, \"b_ref_argmax\": {d}, \"a_maxdiff\": {d:.6}, \"b_maxdiff\": {d:.6}, \"on_exact\": {}, \"on_maxdiff\": {d:.6}, \"trace_steps\": {d}, \"trace_first\": {}, \"trace_maxdiff\": {d:.6}, \"emb_vs_b\": {d:.6}, \"ids_ok\": {d}}}}}\n", .{ rank, len, a_ok, b_ok, amax, armax, bmax, brmax, adiff, bdiff, std.mem.eql(u8, std.mem.sliceAsBytes(ref_on), std.mem.sliceAsBytes(ref_a)), ondiff, steps, first orelse 9999, fmax, emb_b, @intFromBool(ids_ok) });
     try w.flush();
     return if (a_ok and b_ok) 0 else 1;
 }
