@@ -245,6 +245,7 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     const e = &m.eng;
     dsv41.prompt.skip_engram = std.c.getenv("TF_DS_MERGE_NO_ENGRAM") != null;
     dsv41.prompt.zero_part = true;
+    m.aux.hc_mix = null; // the aux hc_mix_pf is not deterministic at these rows; use the Triton one
     if (len == 0 or len > e.c.window or 2 * len > m.ch.cap) return error.BadMergeTest;
     const ids_a = try a.alloc(i32, len);
     defer a.free(ids_a);
