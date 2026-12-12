@@ -1500,18 +1500,40 @@ fn indexer(e: *const Engine, ch: *Chunk, cs: *const Caches, sh: *Shared, li: usi
         return;
     }
     if (n_comp_end > ch.max_comp) return error.ChunkTooLong;
-    try mm(e, ch, wqb, ch.qr, lay.wq_a.n, ch.iq, .bf16, ih * id);
-    try tri_norm.ropeHeads(e.t, ch.iq, rope.cos, rope.sin, ch.pos, c.rope_dim, false, n, ih, id);
-    // switch "idx": fp4_qd's bytes in one launch
-    try tri_attn.fp4QdP2(e.t, ch.iq, ch.iq4, n * ih * id);
-    if (n <= tri.decode_rows) {
-        // a decode-sized chunk: the row-invariant matmul of the fp16 projection (rowmm2)
-        try tri_norm.rowmm2(e.t, ch.x, c.hidden, lay.idx_proj_h, ch.wl, n, c.hidden, ih);
-    } else if (!try tri_norm.gateLogits(e.t, ch.x, lay.idx_proj_h, ch.wl, n, c.hidden, ih)) {
-        try e.ops.toF32(e.s, ch.x, ch.xf, n * c.hidden);
-        try e.blas.xwT(ch.xf, lay.idx_proj, ch.wl, n, c.hidden, ih);
+    // a batched chunk projects each segment with the segment's row count (M=seg rows), so its indexer weights are bit-
+    // identical to a single-sequence fill of that segment
+    const based = batchChunk(ch);
+    if (based) {
+        var r0: usize = 0;
+        while (r0 < n) {
+            const seg = ch.rows.segAt(r0);
+            const iq = ch.iq + r0 * ih * id * 2;
+            try mmRows(e, ch, seg.n, wqb, ch.qr + r0 * lay.wq_a.n * 2, lay.wq_a.n, iq, .bf16, ih * id);
+            try tri_norm.ropeHeads(e.t, iq, rope.cos, rope.sin, ch.pos + r0 * 8, c.rope_dim, false, seg.n, ih, id);
+            // switch "idx": fp4_qd's bytes in one launch
+            try tri_attn.fp4QdP2(e.t, iq, ch.iq4 + r0 * ih * id * 2, seg.n * ih * id);
+            if (seg.n <= tri.decode_rows) {
+                // a decode-sized segment: the row-invariant matmul of the fp16 projection (rowmm2)
+                try tri_norm.rowmm2(e.t, ch.x + r0 * c.hidden * 2, c.hidden, lay.idx_proj_h, ch.wl + r0 * ih * 4, seg.n, c.hidden, ih);
+            } else if (!try tri_norm.gateLogits(e.t, ch.x + r0 * c.hidden * 2, lay.idx_proj_h, ch.wl + r0 * ih * 4, seg.n, c.hidden, ih)) {
+                try e.ops.toF32(e.s, ch.x + r0 * c.hidden * 2, ch.xf + r0 * c.hidden * 4, seg.n * c.hidden);
+                try e.blas.xwT(ch.xf + r0 * c.hidden * 4, lay.idx_proj, ch.wl + r0 * ih * 4, seg.n, c.hidden, ih);
+            }
+            try e.exact.bf16Scale(e.s, ch.wl + r0 * ih * 4, ch.iw + r0 * ih * 2, seg.n * ih, exact.indexScale(id, ih));
+            r0 += seg.n;
+        }
+    } else {
+        try mm(e, ch, wqb, ch.qr, lay.wq_a.n, ch.iq, .bf16, ih * id);
+        try tri_norm.ropeHeads(e.t, ch.iq, rope.cos, rope.sin, ch.pos, c.rope_dim, false, n, ih, id);
+        try tri_attn.fp4QdP2(e.t, ch.iq, ch.iq4, n * ih * id);
+        if (n <= tri.decode_rows) {
+            try tri_norm.rowmm2(e.t, ch.x, c.hidden, lay.idx_proj_h, ch.wl, n, c.hidden, ih);
+        } else if (!try tri_norm.gateLogits(e.t, ch.x, lay.idx_proj_h, ch.wl, n, c.hidden, ih)) {
+            try e.ops.toF32(e.s, ch.x, ch.xf, n * c.hidden);
+            try e.blas.xwT(ch.xf, lay.idx_proj, ch.wl, n, c.hidden, ih);
+        }
+        try e.exact.bf16Scale(e.s, ch.wl, ch.iw, n * ih, exact.indexScale(id, ih));
     }
-    try e.exact.bf16Scale(e.s, ch.wl, ch.iw, n * ih, exact.indexScale(id, ih));
     const kk = @min(c.index_topk, n_comp_end);
     // rows in blocks so the [rows, n_comp] keys stay bounded at long contexts
     const rb_cap = @max(16, @min(n, (@as(usize, 1) << 26) / (4 * @max(n_comp_end, 1))));
@@ -1520,7 +1542,6 @@ fn indexer(e: *const Engine, ch: *Chunk, cs: *const Caches, sh: *Shared, li: usi
     // a batched chunk reads the pool's caches (not a view): each sequence segment's keys start at its stream's
     // compressed base, and its rows select into the same uniform cidx stride. Equal-length segments only (the merged
     // chunks of two prompts run in lockstep); a shorter segment would need its own kk.
-    const based = batchChunk(ch);
     const k0: tri_index.IndexK = .{ .fp4 = .{ .codes = cs.idx_codes[src], .scales = cs.idx_scales[src] } };
     const torch_topk: tri_index.TopK = .{ .top = ch.ktop, .ctx = @ptrCast(@constCast(e)), .run = torchTopk };
     if (keyed and tri_index.prunes(n_comp_end, kk) and (rb_cap > pruned_rows or ch.pbufs.cand == 0)) return error.ChunkTooLong;
