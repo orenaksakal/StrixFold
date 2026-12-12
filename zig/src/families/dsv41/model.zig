@@ -1264,12 +1264,35 @@ pub const Model = struct {
             if (prompt.bench_sync >= 5) try m.stream.synchronize();
             try prompt.stageHpost(e, &m.ch, li);
             try prompt.stageState(e, &m.ch, li);
-            try prompt.moe(e, &m.ch, li);
+            if (ring_segs) {
+                // each <=16-row segment's MoE through the served decode router and expert path (M = the segment's rows)
+                const sl = e.slots();
+                var rm: usize = 0;
+                while (rm < n) {
+                    const sg = m.ch.rows.segAt(rm);
+                    var v = m.ch;
+                    v.n = sg.n;
+                    v.start = @intCast(sg.pos);
+                    v.x = m.ch.x + rm * c.hidden * 2;
+                    v.xf = m.ch.xf + rm * c.hidden * 4;
+                    v.pick = m.ch.pick + rm * sl * 4;
+                    v.wts = m.ch.wts + rm * sl * 4;
+                    v.logits = m.ch.logits + rm * c.experts * 4;
+                    v.pm = if (m.ch.pm != 0) m.ch.pm + rm * c.hidden * 4 else 0;
+                    v.gm = m.ch.hc_g;
+                    try prompt.moe(e, &v, li);
+                    try prompt.gather(e, &v, v.moeOut(e), m.ch.hc_g, .at(.prompt_moe, li));
+                    for (0..e.world) |q| try gpu.copyD2DAsync(m.ctx.d, m.stream.handle, m.ch.gm + (q * n + rm) * c.hidden * 4, m.ch.hc_g + q * sg.n * c.hidden * 4, sg.n * c.hidden * 4);
+                    rm += sg.n;
+                }
+            } else {
+                try prompt.moe(e, &m.ch, li);
+                try prompt.gather(e, &m.ch, m.ch.moeOut(e), m.ch.gm, .at(.prompt_moe, li));
+            }
             try prompt.stageFfnMoe(e, &m.ch, li);
             try prompt.stageRoute(e, &m.ch, li);
             if (prompt.bench_sync >= 3) try m.stream.synchronize();
             try prompt.stageMoe19(e, &m.ch, li);
-            try prompt.gather(e, &m.ch, m.ch.moeOut(e), m.ch.gm, .at(.prompt_moe, li));
             try prompt.stageGm(e, &m.ch, li);
             prompt.endLayer(&m.ch);
             try prompt.traceStep(e, &m.ch);
