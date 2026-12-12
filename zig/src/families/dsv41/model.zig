@@ -1195,6 +1195,7 @@ pub const Model = struct {
             }
             try prompt.attnMixes(e, &m.ch, li);
             try prompt.stageH20(e, &m.ch, li);
+            try prompt.stageState(e, &m.ch, li);
             try prompt.attention(e, &m.ch, &m.caches, &shared, li, m.rings[li], 0, false);
             try prompt.stageAttn(e, &m.ch, li);
             try prompt.gather(e, &m.ch, m.ch.attnOut(e), m.ch.ga, .at(.prompt_attn, li));
@@ -1202,6 +1203,7 @@ pub const Model = struct {
             try prompt.ffnMixes(e, &m.ch, li);
             try prompt.stageFfnX(e, &m.ch, li);
             try prompt.stageHpost(e, &m.ch, li);
+            try prompt.stageState(e, &m.ch, li);
             try prompt.moe(e, &m.ch, li);
             try prompt.stageFfnMoe(e, &m.ch, li);
             try prompt.stageMoe19(e, &m.ch, li);
@@ -1298,6 +1300,7 @@ pub const Model = struct {
             }
             try prompt.attnMixes(e, ch, li);
             try prompt.stageH20(e, ch, li);
+            try prompt.stageState(e, ch, li);
             // a DSpark tap reads the streams after the layer's Engram (_forward_k's order), once the mixes have posted
             // the pending MoE gather into them, as a round takes it: the prompt's arithmetic is then the same whether or
             // not the drafter is loaded (a tap before the mixes posted on its own, which the fused mixes do not match bit
@@ -1316,6 +1319,7 @@ pub const Model = struct {
             try prompt.ffnMixes(e, ch, li);
             try prompt.stageFfnX(e, ch, li);
             try prompt.stageHpost(e, ch, li);
+            try prompt.stageState(e, ch, li);
             if (pt) |t| try t.mark(m.stream, .mix_ffn);
             try prompt.moe(e, ch, li);
             try prompt.stageFfnMoe(e, ch, li);
