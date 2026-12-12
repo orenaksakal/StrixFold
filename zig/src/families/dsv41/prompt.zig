@@ -387,6 +387,9 @@ pub var skip_engram = false;
 /// A test-only switch (the merge gate): zero the HC part scratch before every mix/finish, so stale slots cannot
 /// affect the result.
 pub var zero_part = false;
+/// The merge bench's synchronization level: 1 after a layer, 2 after attention, 3 after MoE, 4 after Engram,
+/// 5 after the FFN mixes (0: none, the realistic run).
+pub var bench_sync: u8 = 0;
 
 /// Read TF_DS_PROMPT_BATCH (0/1) into prompt_batch (the served env -i passes SERVE_ENV's value).
 pub fn envBatch() bool {

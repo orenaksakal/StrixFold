@@ -1192,25 +1192,30 @@ pub const Model = struct {
                     .{ .row = 0, .n = n, .seq = a, .start = 0 },
                     .{ .row = n, .n = n, .seq = b, .start = 0 },
                 });
+                if (prompt.bench_sync >= 4) try m.stream.synchronize();
             }
             try prompt.attnMixes(e, &m.ch, li);
             try prompt.stageH20(e, &m.ch, li);
             try prompt.stageState(e, &m.ch, li);
             try prompt.attention(e, &m.ch, &m.caches, &shared, li, m.rings[li], 0, false);
             try prompt.stageAttn(e, &m.ch, li);
+            if (prompt.bench_sync >= 2) try m.stream.synchronize();
             try prompt.gather(e, &m.ch, m.ch.attnOut(e), m.ch.ga, .at(.prompt_attn, li));
             try prompt.stageGather(e, &m.ch, li);
             try prompt.ffnMixes(e, &m.ch, li);
             try prompt.stageFfnX(e, &m.ch, li);
+            if (prompt.bench_sync >= 5) try m.stream.synchronize();
             try prompt.stageHpost(e, &m.ch, li);
             try prompt.stageState(e, &m.ch, li);
             try prompt.moe(e, &m.ch, li);
             try prompt.stageFfnMoe(e, &m.ch, li);
+            if (prompt.bench_sync >= 3) try m.stream.synchronize();
             try prompt.stageMoe19(e, &m.ch, li);
             try prompt.gather(e, &m.ch, m.ch.moeOut(e), m.ch.gm, .at(.prompt_moe, li));
             try prompt.stageGm(e, &m.ch, li);
             prompt.endLayer(&m.ch);
             try prompt.traceStep(e, &m.ch);
+            if (prompt.bench_sync >= 1) try m.stream.synchronize();
         }
         try prompt.headAt(e, &m.ch, n - 1);
         try gpu.copyD2DAsync(m.ctx.d, m.stream.handle, m.ch.head_b, m.ch.head_g, e.world * e.w.head.n * 4);
@@ -1282,6 +1287,7 @@ pub const Model = struct {
                 }
                 if (eh.ahead_err) |err| return err;
                 try prompt.engramApply(e, ch, eh, li, seq);
+                if (prompt.bench_sync >= 4) try m.stream.synchronize();
                 const j = std.mem.indexOfScalar(u16, c.engram_layers.slice(), @intCast(li)).?;
                 const ne = @min(2, c.engram_layers.slice().len);
                 if (j + 1 < ne) {
@@ -1313,17 +1319,20 @@ pub const Model = struct {
             const ring_at = if (rows_based) m.rings[li] else m.ring_view[li];
             try prompt.attention(e, ch, cs_at, &shared, li, ring_at, floor, kv_done != null and kv_done.? == li);
             try prompt.stageAttn(e, ch, li);
+            if (prompt.bench_sync >= 2) try m.stream.synchronize();
             if (pt) |t| try t.mark(m.stream, .attn);
             try prompt.gather(e, ch, ch.attnOut(e), ch.ga, .at(.prompt_attn, li));
             try prompt.stageGather(e, ch, li);
             if (pt) |t| try t.mark(m.stream, .gather_a);
             try prompt.ffnMixes(e, ch, li);
             try prompt.stageFfnX(e, ch, li);
+            if (prompt.bench_sync >= 5) try m.stream.synchronize();
             try prompt.stageHpost(e, ch, li);
             try prompt.stageState(e, ch, li);
             if (pt) |t| try t.mark(m.stream, .mix_ffn);
             try prompt.moe(e, ch, li);
             try prompt.stageFfnMoe(e, ch, li);
+            if (prompt.bench_sync >= 3) try m.stream.synchronize();
             try prompt.stageMoe19(e, ch, li);
             if (pt) |t| try t.mark(m.stream, .moe);
             try prompt.gather(e, ch, ch.moeOut(e), ch.gm, .at(.prompt_moe, li));
@@ -1331,6 +1340,7 @@ pub const Model = struct {
             if (pt) |t| try t.mark(m.stream, .gather_m);
             prompt.endLayer(ch);
             try prompt.traceStep(e, ch);
+            if (prompt.bench_sync >= 1) try m.stream.synchronize();
         }
         try m.dumpWindow(ch, seq);
         try prompt.head(e, ch);

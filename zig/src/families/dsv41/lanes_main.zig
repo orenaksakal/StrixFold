@@ -127,7 +127,7 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     }
     sep_ms /= @as(f64, @floatFromInt(rounds));
     mer_ms /= @as(f64, @floatFromInt(rounds));
-    try w.print("{{\"rank\": {d}, \"merge_bench\": {{\"len\": {d}, \"separate_ms\": {d:.3}, \"merged_ms\": {d:.3}, \"speedup\": {d:.3}, \"exact\": {}}}}}\n", .{ rank, len, sep_ms, mer_ms, sep_ms / mer_ms, exact });
+    try w.print("{{\"rank\": {d}, \"merge_bench\": {{\"len\": {d}, \"separate_ms\": {d:.3}, \"merged_ms\": {d:.3}, \"speedup\": {d:.3}, \"exact\": {}, \"sync\": {}}}}}\n", .{ rank, len, sep_ms, mer_ms, sep_ms / mer_ms, exact, dsv41.prompt.bench_sync });
     try w.flush();
     return if (exact) 0 else 1;
 }
