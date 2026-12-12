@@ -2417,7 +2417,7 @@ pub fn endLayer(ch: *Chunk) void {
 }
 
 /// A test-only layer trace (the merge gate): after every layer, one row's streams (bf16 [hc, D]) are copied to host.
-pub const Trace = struct { row: usize, buf: []u16, at: usize = 0 };
+pub const Trace = struct { row: usize, buf: []u16, at: usize = 0, pre: []f32 = &.{}, post: []f32 = &.{}, comb: []f32 = &.{}, s_at: usize = 0 };
 /// A test-only one-layer attention output trace (the merge gate): row `row` of layer `layer`'s fp32 partial.
 pub const StageAttn = struct { layer: usize, row: usize, out: []f32 };
 pub var stage_attn: ?*StageAttn = null;
@@ -2526,6 +2526,14 @@ pub fn traceStep(e: *const Engine, ch: *const Chunk) !void {
     if (t.at + stride > t.buf.len) return error.TraceFull;
     try e.s.synchronize(); // the copy below is on the blocking stream: order it after the kernels
     try gpu.copyD2H(e.d, std.mem.sliceAsBytes(t.buf[t.at..][0..stride]), ch.h + t.row * stride * 2);
+    const hc = e.c.hc;
+    const step = t.s_at;
+    if (t.pre.len >= (step + 1) * hc and t.post.len >= (step + 1) * hc and t.comb.len >= (step + 1) * hc * hc) {
+        try gpu.copyD2H(e.d, std.mem.sliceAsBytes(t.pre[step * hc ..][0..hc]), ch.pre + t.row * hc * 4);
+        try gpu.copyD2H(e.d, std.mem.sliceAsBytes(t.post[step * hc ..][0..hc]), ch.post + t.row * hc * 4);
+        try gpu.copyD2H(e.d, std.mem.sliceAsBytes(t.comb[step * hc * hc ..][0 .. hc * hc]), ch.comb + t.row * hc * hc * 4);
+        t.s_at += 1;
+    }
     try e.s.synchronize();
     t.at += stride;
 }
