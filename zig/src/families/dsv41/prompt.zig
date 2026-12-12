@@ -1099,6 +1099,7 @@ pub fn beginAt(e: *const Engine, ch: *Chunk, ids: []const i64, start: usize, hos
     ch.pos = ch.pos0;
     try upload(e, ch.pos, host_pos.ptr, n * 8);
     try tri_basic.embedInit(e.t, e.w.embed, ch.ids, ch.h, ch.pre, n, e.c.hidden, e.c.hc);
+    try embSnap(e, ch);
 }
 
 /// beginAt for two equal-length sequences in one chunk (TF_DS_PROMPT_BATCH): their rows [0,n) and [n,2n), each with
@@ -1123,6 +1124,7 @@ pub fn beginMerged(e: *const Engine, ch: *Chunk, a: []const i64, b: []const i64,
     ch.pos = ch.pos0;
     try upload(e, ch.pos, host_pos.ptr, 2 * n * 8);
     try tri_basic.embedInit(e.t, e.w.embed, ch.ids, ch.h, ch.pre, 2 * n, e.c.hidden, e.c.hc);
+    try embSnap(e, ch);
 }
 
 /// The rows' attention bases (rowBases) into ch.wbase / cb1 / cb2 / rslot, 256 rows an upload.
@@ -2454,6 +2456,19 @@ pub fn stageGm(e: *const Engine, ch: *const Chunk, li: usize) !void {
     }
     try e.s.synchronize();
     for (0..e.world) |q| try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.out[q * d ..][0..d]), ch.gm + (q * ch.n + s.row) * d * 4);
+    try e.s.synchronize();
+}
+
+pub const EmbSnap = struct { row: usize, h: []u16, pre: []f32 };
+pub var emb_snap: ?*EmbSnap = null;
+pub fn embSnap(e: *const Engine, ch: *const Chunk) !void {
+    const s = emb_snap orelse return;
+    const hc = e.c.hc;
+    const d = e.c.hidden;
+    if (s.h.len < hc * d or s.pre.len < hc) return error.TraceFull;
+    try e.s.synchronize();
+    try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.h[0 .. hc * d]), ch.h + s.row * hc * d * 2);
+    try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.pre[0..hc]), ch.pre + s.row * hc * 4);
     try e.s.synchronize();
 }
 
