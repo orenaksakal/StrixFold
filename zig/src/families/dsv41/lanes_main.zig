@@ -639,8 +639,8 @@ fn mergeIso(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator,
     v.ga = m.ch.hc_g;
     try dsv41.prompt.attention(e, &v, &m.view, &sh_m, 0, m.ring_view[0], 0, false);
     try m.stream.synchronize();
-    const rank: usize = @intCast(e.comm.rank);
-    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_ao), m.ch.hc_g + (rank * n + n - 1) * d * 4);
+    const rk: usize = @intCast(e.comm.rank);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_ao), m.ch.hc_g + (rk * n + n - 1) * d * 4);
     try dsv41.prompt.gather(e, &v, v.attnOut(e), m.ch.hc_g, .at(.prompt_attn, 0));
     try m.stream.synchronize();
     for (0..e.world) |q| try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_ga[q * d ..][0..d]), m.ch.hc_g + (q * n + n - 1) * d * 4);
