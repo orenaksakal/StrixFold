@@ -105,6 +105,10 @@ fn hcTest(m: *dsv41.model.Model, w: anytype, a: std.mem.Allocator, rank: u32) !u
     const qA = try dev.take(m, rows * hc * 4);
     const sA = try dev.take(m, rows * hc * 4);
     const cA = try dev.take(m, rows * hc * hc * 4);
+    const sA2 = try dev.take(m, rows * hc * 4);
+    const cA2 = try dev.take(m, rows * hc * hc * 4);
+    const sA3 = try dev.take(m, rows * hc * 4);
+    const cA3 = try dev.take(m, rows * hc * hc * 4);
     const rA = try dev.take(m, rows * nb * 32 * 4);
     const xA = try dev.take(m, rows * hrow * 2);
     const hB = try dev.take(m, big * hrow * 2);
@@ -122,12 +126,24 @@ fn hcTest(m: *dsv41.model.Model, w: anytype, a: std.mem.Allocator, rank: u32) !u
     try dsv41.prompt.upload(e, hB, hb.ptr, big * hrow * 2);
     try dsv41.prompt.upload(e, pB, pb.ptr, big * hc * 4);
     try dsv41.prompt.upload(e, gB, gb.ptr, @as(usize, world) * big * d * 4);
+    try dsv41.prompt.upload(e, sB, post0.ptr, rows * hc * 4);
+    try dsv41.prompt.upload(e, cB, comb0.ptr, rows * hc * hc * 4);
     const part0 = try a.alloc(f32, rows * nb * 32);
     defer a.free(part0);
     const part1 = try a.alloc(f32, rows * nb * 32);
     defer a.free(part1);
     @memset(part0, 0);
     @memset(part1, 1.0);
+    const post0 = try a.alloc(f32, rows * hc);
+    defer a.free(post0);
+    const comb0 = try a.alloc(f32, rows * hc * hc);
+    defer a.free(comb0);
+    for (0..rows * hc) |i| post0[i] = @as(f32, @floatFromInt((i * 3) % 11)) * 0.02 - 0.1;
+    for (0..rows * hc * hc) |i| comb0[i] = @as(f32, @floatFromInt((i * 5) % 13)) * 0.01 + 0.05;
+    try dsv41.prompt.upload(e, sA, post0.ptr, rows * hc * 4);
+    try dsv41.prompt.upload(e, cA, comb0.ptr, rows * hc * hc * 4);
+    try dsv41.prompt.upload(e, sA2, post0.ptr, rows * hc * 4);
+    try dsv41.prompt.upload(e, cA2, comb0.ptr, rows * hc * hc * 4);
     try dsv41.prompt.upload(e, rA, part0.ptr, rows * nb * 32 * 4);
     _ = try dsv41.tri_hc.hcPrePf(e.t, hA, lay.hc_attn[0], lay.hc_attn[1], lay.hc_attn[2], pA, lay.attn_norm, c.eps, c.hc_eps, c.hc_iters, oA, qA, sA, cA, rA, .{ .gathered = gA, .world = world, .h_out = xA }, rows, d);
     try e.s.synchronize();
@@ -146,7 +162,7 @@ fn hcTest(m: *dsv41.model.Model, w: anytype, a: std.mem.Allocator, rank: u32) !u
     // second launch, identical inputs, different stale part
     const rA2 = try dev.take(m, rows * nb * 32 * 4);
     try dsv41.prompt.upload(e, rA2, part1.ptr, rows * nb * 32 * 4);
-    _ = try dsv41.tri_hc.hcPrePf(e.t, hA, lay.hc_attn[0], lay.hc_attn[1], lay.hc_attn[2], pA, lay.attn_norm, c.eps, c.hc_eps, c.hc_iters, oA, qA, sA, cA, rA2, .{ .gathered = gA, .world = world, .h_out = xA }, rows, d);
+    _ = try dsv41.tri_hc.hcPrePf(e.t, hA, lay.hc_attn[0], lay.hc_attn[1], lay.hc_attn[2], pA, lay.attn_norm, c.eps, c.hc_eps, c.hc_iters, oA, qA, sA2, cA2, rA2, .{ .gathered = gA, .world = world, .h_out = xA }, rows, d);
     try e.s.synchronize();
     const t_o = try a.alloc(u16, rows * d);
     defer a.free(t_o);
@@ -158,8 +174,8 @@ fn hcTest(m: *dsv41.model.Model, w: anytype, a: std.mem.Allocator, rank: u32) !u
     defer a.free(t_c);
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(t_o), oA);
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(t_q), qA);
-    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(t_s), sA);
-    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(t_c), cA);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(t_s), sA2);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(t_c), cA2);
     const same = std.mem.eql(u8, std.mem.sliceAsBytes(r_o), std.mem.sliceAsBytes(t_o)) and
         std.mem.eql(u8, std.mem.sliceAsBytes(r_q), std.mem.sliceAsBytes(t_q)) and
         std.mem.eql(u8, std.mem.sliceAsBytes(r_s), std.mem.sliceAsBytes(t_s)) and
@@ -167,7 +183,9 @@ fn hcTest(m: *dsv41.model.Model, w: anytype, a: std.mem.Allocator, rank: u32) !u
     // third launch, same inputs and the same initial part as the first
     const rA3 = try dev.take(m, rows * nb * 32 * 4);
     try dsv41.prompt.upload(e, rA3, part0.ptr, rows * nb * 32 * 4);
-    _ = try dsv41.tri_hc.hcPrePf(e.t, hA, lay.hc_attn[0], lay.hc_attn[1], lay.hc_attn[2], pA, lay.attn_norm, c.eps, c.hc_eps, c.hc_iters, oA, qA, sA, cA, rA3, .{ .gathered = gA, .world = world, .h_out = xA }, rows, d);
+    try dsv41.prompt.upload(e, sA3, post0.ptr, rows * hc * 4);
+    try dsv41.prompt.upload(e, cA3, comb0.ptr, rows * hc * hc * 4);
+    _ = try dsv41.tri_hc.hcPrePf(e.t, hA, lay.hc_attn[0], lay.hc_attn[1], lay.hc_attn[2], pA, lay.attn_norm, c.eps, c.hc_eps, c.hc_iters, oA, qA, sA3, cA3, rA3, .{ .gathered = gA, .world = world, .h_out = xA }, rows, d);
     try e.s.synchronize();
     const v_o = try a.alloc(u16, rows * d);
     defer a.free(v_o);
@@ -179,8 +197,8 @@ fn hcTest(m: *dsv41.model.Model, w: anytype, a: std.mem.Allocator, rank: u32) !u
     defer a.free(v_c);
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(v_o), oA);
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(v_q), qA);
-    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(v_s), sA);
-    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(v_c), cA);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(v_s), sA3);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(v_c), cA3);
     const same_part = std.mem.eql(u8, std.mem.sliceAsBytes(r_o), std.mem.sliceAsBytes(v_o)) and
         std.mem.eql(u8, std.mem.sliceAsBytes(r_q), std.mem.sliceAsBytes(v_q)) and
         std.mem.eql(u8, std.mem.sliceAsBytes(r_s), std.mem.sliceAsBytes(v_s)) and
