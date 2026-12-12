@@ -61,6 +61,7 @@ fn bf16Of(x: f32) u16 {
 /// launch whose first 8 rows are the same inputs; compare the outputs' bits.
 fn hcTest(m: *dsv41.model.Model, w: anytype, a: std.mem.Allocator, rank: u32) !u8 {
     const e = &m.eng;
+    if (std.c.getenv("TF_DS_HC_TRITON") != null) m.aux.hc_mix = null; // force the Triton _hc_mix_pf
     const c = e.c;
     const d = c.hidden;
     const hc = c.hc;
