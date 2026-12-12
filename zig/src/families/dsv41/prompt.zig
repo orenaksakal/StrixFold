@@ -1115,6 +1115,12 @@ pub fn batchChunk(ch: *const Chunk) bool {
     return prompt_batch and ch.rows.n == ch.n;
 }
 
+/// A batched chunk the based ring can carry: at most RING_EXTRA rows. A longer chunk's later rows would overwrite the
+/// window keys its earlier rows still read (the ring is window + RING_EXTRA rows), so it takes the gather path instead.
+pub fn basedChunk(ch: *const Chunk) bool {
+    return batchChunk(ch) and ch.n <= ring_extra;
+}
+
 /// attention_k: the partial pa [n, D] fp32 of this rank's heads; the chunk's keys go into the layer's window ring
 /// (bf16 [window + RING_EXTRA, head_dim]). A compressed layer also attends to its kv source's latents the indexer picks
 /// (a kv source first compresses the chunk into them). `floor`: no window key before this position.
@@ -1131,8 +1137,9 @@ pub fn attention(e: *const Engine, ch: *Chunk, cs: *const Caches, sh: *Shared, l
     const ring_rows = c.window + ring_extra;
     // a batched chunk (TF_DS_PROMPT_BATCH): its rows' keys go into their own streams' ring slots, and the attention
     // reads them by each row's ring base, as a round reads concurrent streams. WLO masks a ring's keys below the
-    // replay floor exactly as the gather path's window starts there.
-    const based = batchChunk(ch);
+    // replay floor exactly as the gather path's window starts there. Longer chunks take the gather path (basedChunk).
+    const rows_based = batchChunk(ch);
+    const based = basedChunk(ch);
     // ring mode (a chunk of RING_EXTRA rows or fewer): the rows' keys into the ring first, the attention reads the ring.
     // With replay_floor, not when the window reaches below `floor` (the replay's cut: below it the ring holds the slot's
     // previous request's keys): such a chunk reads by the gather path from the floor, as one large chunk's rows would
@@ -1188,7 +1195,7 @@ pub fn attention(e: *const Engine, ch: *Chunk, cs: *const Caches, sh: *Shared, l
         // chunk's rows have their own positions, and its scan covers its longest row's extent
         var vis_host: [4096]i64 = undefined;
         if (n > vis_host.len) return error.ChunkTooLong;
-        if (based) {
+        if (rows_based) {
             n_comp_end = 0;
             for (0..n) |i| {
                 const v: usize = @intCast(@divFloor(ch.rows.pos[i] + 1, @as(i64, @intCast(r))));
@@ -1197,9 +1204,16 @@ pub fn attention(e: *const Engine, ch: *Chunk, cs: *const Caches, sh: *Shared, l
             }
         } else for (0..n) |i| vis_host[i] = @intCast((start + i + 1) / r);
         try upload(e, ch.vis, &vis_host, n * 8);
-        if (lay.idx_wq_b) |wqb| try indexer(e, ch, cs, sh, li, wqb, src, n_comp_end, rope);
+        // a batched chunk the ring cannot carry: its one sequence's view of the pool caches for the indexer and comp
+        // pointers (kvSourceUpdate above read the pool with the rows' bases)
+        var view: Caches = undefined;
+        const csi: *const Caches = if (rows_based and !based) blk: {
+            view = try cs.view(e, @intCast(ch.rows.slot[0]), @intCast(ch.rows.base[0]));
+            break :blk &view;
+        } else cs;
+        if (lay.idx_wq_b) |wqb| try indexer(e, ch, csi, sh, li, wqb, src, n_comp_end, rope, based);
         const kk = sh.kk orelse return error.NoIndexerSelection;
-        comp = .{ .fp4 = .{ .codes = cs.comp_codes[src], .scales = cs.comp_scales[src] } };
+        comp = .{ .fp4 = .{ .codes = csi.comp_codes[src], .scales = csi.comp_scales[src] } };
         n_idx = kk;
         if (kk % 16 != 0 and (n > tri.decode_rows or one_split)) {
             // sparse_attn: a prompt chunk's pick list padded with -1 to whole 16-column tiles (F.pad), read from there
@@ -1363,7 +1377,7 @@ fn visBlock(e: *const Engine, ch: *const Chunk, r0: usize, m: usize) !u64 {
 /// queries (idx_wq_b of q's latent, RoPE, fp4_qd's bytes), the heads' weights (x.float() @ idx_proj.t() through cuBLAS,
 /// or aux.gate_logits from the fp16 weight; to bf16, times idx_dim ** -0.5 * idx_heads ** -0.5), each row's int64 keys
 /// of the kv source's index keys and the top-k selection into cidx.
-fn indexer(e: *const Engine, ch: *Chunk, cs: *const Caches, sh: *Shared, li: usize, wqb: weights.Linear, src: usize, n_comp_end: usize, rope: Rope) !void {
+fn indexer(e: *const Engine, ch: *Chunk, cs: *const Caches, sh: *Shared, li: usize, wqb: weights.Linear, src: usize, n_comp_end: usize, rope: Rope, pool: bool) !void {
     const lay = e.w.layers[li];
     const c = e.c;
     const n = ch.n;
@@ -1397,7 +1411,7 @@ fn indexer(e: *const Engine, ch: *Chunk, cs: *const Caches, sh: *Shared, li: usi
     if (based) for (0..n) |i| {
         if (ch.rows.seq[i] != ch.rows.seq[0] or ch.rows.base[i] != ch.rows.base[0]) return notPorted(@src());
     };
-    const at: usize = if (based) @intCast(@divTrunc(ch.rows.base[0], @as(i64, @intCast(lay.ratio)))) else 0;
+    const at: usize = if (pool) @intCast(@divTrunc(ch.rows.base[0], @as(i64, @intCast(lay.ratio)))) else 0;
     const k: tri_index.IndexK = .{ .fp4 = .{
         .codes = cs.idx_codes[src] + at * (c.index_head_dim / 2),
         .scales = cs.idx_scales[src] + at * (c.index_head_dim / 32),

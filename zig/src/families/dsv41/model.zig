@@ -1251,8 +1251,9 @@ pub const Model = struct {
             // for bit, U52)
             if (taps) if (std.mem.indexOfScalar(u16, c.dspark_taps.slice(), @intCast(li))) |j| try prompt.tap(e, ch, j);
             if (pt) |t| try t.mark(m.stream, .mix_attn);
-            const based = prompt.batchChunk(ch);
-            const cs_at: *const prompt.Caches = if (based) &m.caches else &m.view;
+            const rows_based = prompt.batchChunk(ch);
+            const based = prompt.basedChunk(ch);
+            const cs_at: *const prompt.Caches = if (rows_based) &m.caches else &m.view;
             const ring_at = if (based) m.rings[li] else m.ring_view[li];
             try prompt.attention(e, ch, cs_at, &shared, li, ring_at, floor, kv_done != null and kv_done.? == li);
             if (pt) |t| try t.mark(m.stream, .attn);
