@@ -299,7 +299,7 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     }
     sep_ms /= @as(f64, @floatFromInt(rounds));
     mer_ms /= @as(f64, @floatFromInt(rounds));
-    try w.print("{{\"rank\": {d}, \"merge_bench\": {{\"len\": {d}, \"separate_ms\": {d:.3}, \"merged_ms\": {d:.3}, \"speedup\": {d:.3}, \"exact\": {}, \"sync\": {}, \"compact_exact\": {}, \"pick_exact\": {}, \"wts_max\": {d:.6}}}}}\n", .{ rank, len, sep_ms, mer_ms, sep_ms / mer_ms, exact, dsv41.prompt.bench_sync, compact_exact, pick_exact, wts_max });
+    try w.print("{{\"rank\": {d}, \"merge_bench\": {{\"len\": {d}, \"separate_ms\": {d:.3}, \"merged_ms\": {d:.3}, \"speedup\": {d:.3}, \"exact\": {}, \"sync\": {}, \"compact_exact\": {}, \"pick_exact\": {}, \"wts_max\": {d:.6}, \"x_max\": {d:.6}, \"mo_max\": {d:.6}}}}}\n", .{ rank, len, sep_ms, mer_ms, sep_ms / mer_ms, exact, dsv41.prompt.bench_sync, compact_exact, pick_exact, wts_max, x_max, mo_max });
     try w.flush();
     return if (exact) 0 else 1;
 }
@@ -574,8 +574,8 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     defer a.free(ref_mo);
     const mer_mo = try a.alloc(f32, e.c.hidden);
     defer a.free(mer_mo);
-    var f_a = dsv41.prompt.StageFfn{ .layer = cl, .row = len - 1, .x = ref_x, .moe = ref_mo };
-    var f_m = dsv41.prompt.StageFfn{ .layer = cl, .row = len - 1, .x = mer_x, .moe = mer_mo };
+    var f_a = dsv41.prompt.StageFfn{ .layer = 0, .row = len - 1, .x = ref_x, .moe = ref_mo };
+    var f_m = dsv41.prompt.StageFfn{ .layer = 0, .row = len - 1, .x = mer_x, .moe = mer_mo };
     const ref_m19 = try a.alloc(f32, e.c.hidden);
     defer a.free(ref_m19);
     const mer_m19 = try a.alloc(f32, e.c.hidden);
