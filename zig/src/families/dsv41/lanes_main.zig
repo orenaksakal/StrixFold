@@ -73,11 +73,18 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     const got_b = try a.alloc(f32, count);
     defer a.free(got_b);
     const base_b = (len + 1) / 2 * 2; // even: ratio 2's view
+    // a reference fill must not reuse the previous prompt's Engram ahead rows
+    if (m.ahead) |th| th.join();
+    m.ahead = null;
+    if (m.eh) |*eh| eh.ahead_ready = .{ false, false };
     dsv41.prompt.prompt_batch = false;
     try m.fillBegin(0, 0);
     _ = try m.fillChunk(ids_a, 0, len, 0, false);
     try m.stream.synchronize();
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_a), m.promptLogits());
+    if (m.ahead) |th| th.join();
+    m.ahead = null;
+    if (m.eh) |*eh| eh.ahead_ready = .{ false, false };
     try m.fillBegin(1, base_b);
     _ = try m.fillChunk(ids_b, 0, len, 0, false);
     try m.stream.synchronize();
@@ -244,12 +251,8 @@ pub fn main(init: std.process.Init) !u8 {
             }
             return 1;
         };
-        if (o.rank != 0) {
-            rank1_code = code;
-            rank1_leaving = true;
-            return code;
-        }
-        std.c._exit(code); // the test's teardown can fault (the dlopened runtime's fini list); the logits are out
+        if (o.rank != 0) std.c._exit(code); // (defers' GPU teardown can fault; the result is out)
+        std.c._exit(code);
     }
 
     if (o.rank != 0) {
