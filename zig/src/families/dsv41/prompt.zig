@@ -2421,6 +2421,36 @@ pub const Trace = struct { row: usize, buf: []u16, at: usize = 0 };
 /// A test-only one-layer attention output trace (the merge gate): row `row` of layer `layer`'s fp32 partial.
 pub const StageAttn = struct { layer: usize, row: usize, out: []f32 };
 pub var stage_attn: ?*StageAttn = null;
+pub const Stage19 = struct { layer: usize, row: usize, moe19: []f32, h20: []u16, hpost: []u16 };
+pub var stage19: ?*Stage19 = null;
+pub fn stageMoe19(e: *const Engine, ch: *const Chunk, li: usize) !void {
+    const s = stage19 orelse return;
+    if (li != s.layer) return;
+    const d = e.c.hidden;
+    if (s.moe19.len < d) return error.TraceFull;
+    try e.s.synchronize();
+    try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.moe19[0..d]), ch.moeOut(e) + s.row * d * 4);
+    try e.s.synchronize();
+}
+pub fn stageH20(e: *const Engine, ch: *const Chunk, li: usize) !void {
+    const s = stage19 orelse return;
+    if (li != s.layer + 1) return;
+    const d = e.c.hidden;
+    if (s.h20.len < d) return error.TraceFull;
+    try e.s.synchronize();
+    try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.h20[0..d]), ch.h + s.row * e.c.hc * d * 2);
+    try e.s.synchronize();
+}
+pub fn stageHpost(e: *const Engine, ch: *const Chunk, li: usize) !void {
+    const s = stage19 orelse return;
+    if (li != s.layer + 1) return;
+    const d = e.c.hidden;
+    if (s.hpost.len < d) return error.TraceFull;
+    try e.s.synchronize();
+    try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.hpost[0..d]), ch.h_alt + s.row * e.c.hc * d * 2);
+    try e.s.synchronize();
+}
+
 pub const StageFfn = struct { layer: usize, row: usize, x: []u16, moe: []f32 };
 pub var stage_ffn: ?*StageFfn = null;
 pub fn stageFfnX(e: *const Engine, ch: *const Chunk, li: usize) !void {
