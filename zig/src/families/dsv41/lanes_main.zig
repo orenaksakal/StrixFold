@@ -126,8 +126,6 @@ fn hcTest(m: *dsv41.model.Model, w: anytype, a: std.mem.Allocator, rank: u32) !u
     try dsv41.prompt.upload(e, hB, hb.ptr, big * hrow * 2);
     try dsv41.prompt.upload(e, pB, pb.ptr, big * hc * 4);
     try dsv41.prompt.upload(e, gB, gb.ptr, @as(usize, world) * big * d * 4);
-    try dsv41.prompt.upload(e, sB, post0.ptr, rows * hc * 4);
-    try dsv41.prompt.upload(e, cB, comb0.ptr, rows * hc * hc * 4);
     const part0 = try a.alloc(f32, rows * nb * 32);
     defer a.free(part0);
     const part1 = try a.alloc(f32, rows * nb * 32);
@@ -144,6 +142,8 @@ fn hcTest(m: *dsv41.model.Model, w: anytype, a: std.mem.Allocator, rank: u32) !u
     try dsv41.prompt.upload(e, cA, comb0.ptr, rows * hc * hc * 4);
     try dsv41.prompt.upload(e, sA2, post0.ptr, rows * hc * 4);
     try dsv41.prompt.upload(e, cA2, comb0.ptr, rows * hc * hc * 4);
+    try dsv41.prompt.upload(e, sB, post0.ptr, rows * hc * 4);
+    try dsv41.prompt.upload(e, cB, comb0.ptr, rows * hc * hc * 4);
     try dsv41.prompt.upload(e, rA, part0.ptr, rows * nb * 32 * 4);
     _ = try dsv41.tri_hc.hcPrePf(e.t, hA, lay.hc_attn[0], lay.hc_attn[1], lay.hc_attn[2], pA, lay.attn_norm, c.eps, c.hc_eps, c.hc_iters, oA, qA, sA, cA, rA, .{ .gathered = gA, .world = world, .h_out = xA }, rows, d);
     try e.s.synchronize();
