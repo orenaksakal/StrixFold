@@ -258,6 +258,12 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     defer a.free(mer_ga);
     var st_a = dsv41.prompt.StageAttn{ .layer = 0, .row = len - 1, .out = ref_ao };
     var st_m = dsv41.prompt.StageAttn{ .layer = 0, .row = len - 1, .out = mer_ao };
+    const ref_xa = try a.alloc(u16, e.c.hidden);
+    defer a.free(ref_xa);
+    const mer_xa = try a.alloc(u16, e.c.hidden);
+    defer a.free(mer_xa);
+    var sx_a = dsv41.prompt.StageX{ .layer = 0, .row = len - 1, .out = ref_xa };
+    var sx_m = dsv41.prompt.StageX{ .layer = 0, .row = len - 1, .out = mer_xa };
     var g_a = dsv41.prompt.StageGather{ .layer = 0, .row = len - 1, .out = ref_ga };
     var g_m = dsv41.prompt.StageGather{ .layer = 0, .row = len - 1, .out = mer_ga };
     dsv41.prompt.prompt_batch = false;
@@ -266,6 +272,7 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     dsv41.prompt.stage_ffn = &f_a;
     dsv41.prompt.stage_attn = &st_a;
     dsv41.prompt.stage_gather = &g_a;
+    dsv41.prompt.stage_x = &sx_a;
     try m.fillBegin(0, 0);
     _ = try m.fillChunk(ids_a, 0, len, 0, false);
     try m.stream.synchronize();
@@ -293,6 +300,8 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     for (ref_ao, mer_ao) |x, y| ao_max = @max(ao_max, @abs(x - y));
     var ga_max: f32 = 0;
     for (ref_ga, mer_ga) |x, y| ga_max = @max(ga_max, @abs(x - y));
+    var xa_max: f32 = 0;
+    for (ref_xa, mer_xa) |x, y| xa_max = @max(xa_max, @abs(bf16f(x) - bf16f(y)));
     try m.fillBegin(1, base_b);
     _ = try m.fillChunk(ids_b, 0, len, 0, false);
     try m.stream.synchronize();
@@ -303,12 +312,14 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     dsv41.prompt.stage_ffn = &f_m;
     dsv41.prompt.stage_attn = &st_m;
     dsv41.prompt.stage_gather = &g_m;
+    dsv41.prompt.stage_x = &sx_m;
     try m.fillMerged(ids_a, ids_b, 0, 0, 1, base_b);
     try m.stream.synchronize();
     dsv41.prompt.stage_route = null;
     dsv41.prompt.stage_ffn = null;
     dsv41.prompt.stage_attn = null;
     dsv41.prompt.stage_gather = null;
+    dsv41.prompt.stage_x = null;
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(got_a), m.ch.head_b);
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(got_b), m.ch.head_g);
     const exact = std.mem.eql(u8, std.mem.sliceAsBytes(ref_a), std.mem.sliceAsBytes(got_a)) and
@@ -338,7 +349,7 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     }
     sep_ms /= @as(f64, @floatFromInt(rounds));
     mer_ms /= @as(f64, @floatFromInt(rounds));
-    try w.print("{{\"rank\": {d}, \"merge_bench\": {{\"len\": {d}, \"separate_ms\": {d:.3}, \"merged_ms\": {d:.3}, \"speedup\": {d:.3}, \"exact\": {}, \"sync\": {}, \"compact_exact\": {}, \"pick_exact\": {}, \"wts_max\": {d:.6}, \"x_max\": {d:.6}, \"mo_max\": {d:.6}, \"ao_max\": {d:.6}, \"ga_max\": {d:.6}}}}}\n", .{ rank, len, sep_ms, mer_ms, sep_ms / mer_ms, exact, dsv41.prompt.bench_sync, compact_exact, pick_exact, wts_max, x_max, mo_max, ao_max, ga_max });
+    try w.print("{{\"rank\": {d}, \"merge_bench\": {{\"len\": {d}, \"separate_ms\": {d:.3}, \"merged_ms\": {d:.3}, \"speedup\": {d:.3}, \"exact\": {}, \"sync\": {}, \"compact_exact\": {}, \"pick_exact\": {}, \"wts_max\": {d:.6}, \"x_max\": {d:.6}, \"mo_max\": {d:.6}, \"ao_max\": {d:.6}, \"ga_max\": {d:.6}, \"xa_max\": {d:.6}}}}}\n", .{ rank, len, sep_ms, mer_ms, sep_ms / mer_ms, exact, dsv41.prompt.bench_sync, compact_exact, pick_exact, wts_max, x_max, mo_max, ao_max, ga_max, xa_max });
     try w.flush();
     return if (exact) 0 else 1;
 }

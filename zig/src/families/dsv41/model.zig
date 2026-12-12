@@ -1195,6 +1195,7 @@ pub const Model = struct {
                 if (prompt.bench_sync >= 4) try m.stream.synchronize();
             }
             try prompt.attnMixes(e, &m.ch, li);
+            try prompt.stageX(e, &m.ch, li);
             try prompt.stageH20(e, &m.ch, li);
             try prompt.stageState(e, &m.ch, li);
             // a merged chunk whose segments are each <= RING_EXTRA rows: each segment's attention through the served
@@ -1389,6 +1390,7 @@ pub const Model = struct {
                 if (pt) |t| try t.mark(m.stream, .engram);
             }
             try prompt.attnMixes(e, ch, li);
+            try prompt.stageX(e, ch, li);
             try prompt.stageH20(e, ch, li);
             try prompt.stageState(e, ch, li);
             // a DSpark tap reads the streams after the layer's Engram (_forward_k's order), once the mixes have posted
