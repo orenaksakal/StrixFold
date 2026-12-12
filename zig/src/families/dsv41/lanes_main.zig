@@ -526,6 +526,125 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
 
 /// --hcpre-test: the non-posted hcPre gate at M=16. Three calls, identical h/pre: part zero, part one, part zero;
 /// compare x/pre_a/post/comb bits (same-part determinism and part-staleness).
+
+/// --merge-iso N: one fixed prompt pair, one layer-0 attnMixes per side, raw A-row id/h/pre/part and
+/// x/pre_a/post/comb copied around the call; no other fills or stage globals.
+fn mergeIso(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator, rank: u32) !u8 {
+    const e = &m.eng;
+    const c = e.c;
+    const d = c.hidden;
+    const hc = c.hc;
+    const nb = dsv41.tri_basic.hc_blocks * 32;
+    const hcd = hc * d;
+    const n = len;
+    if (n == 0 or n > c.window or 2 * n > m.ch.cap) return error.BadMergeIso;
+    const ids_a = try a.alloc(i32, n);
+    defer a.free(ids_a);
+    const ids_b = try a.alloc(i32, n);
+    defer a.free(ids_b);
+    for (0..n) |i| {
+        ids_a[i] = @intCast(100 + (i * 37) % 5000);
+        ids_b[i] = @intCast(200 + (i * 53) % 5000);
+    }
+    for (0..n) |i| {
+        m.ids64[i] = ids_a[i];
+        m.ids64[n + i] = ids_b[i];
+    }
+    const base_b = (n + 1) / 2 * 2;
+    const ref_id = try a.alloc(i64, 1);
+    defer a.free(ref_id);
+    const mer_id = try a.alloc(i64, 1);
+    defer a.free(mer_id);
+    const ref_h = try a.alloc(u16, hcd);
+    defer a.free(ref_h);
+    const mer_h = try a.alloc(u16, hcd);
+    defer a.free(mer_h);
+    const ref_p = try a.alloc(f32, hc);
+    defer a.free(ref_p);
+    const mer_p = try a.alloc(f32, hc);
+    defer a.free(mer_p);
+    const ref_pt = try a.alloc(f32, nb);
+    defer a.free(ref_pt);
+    const mer_pt = try a.alloc(f32, nb);
+    defer a.free(mer_pt);
+    const ref_x = try a.alloc(u16, d);
+    defer a.free(ref_x);
+    const mer_x = try a.alloc(u16, d);
+    defer a.free(mer_x);
+    const ref_q = try a.alloc(f32, hc);
+    defer a.free(ref_q);
+    const mer_q = try a.alloc(f32, hc);
+    defer a.free(mer_q);
+    const ref_s = try a.alloc(f32, hc);
+    defer a.free(ref_s);
+    const mer_s = try a.alloc(f32, hc);
+    defer a.free(mer_s);
+    const ref_o = try a.alloc(f32, hc * hc);
+    defer a.free(ref_o);
+    const mer_o = try a.alloc(f32, hc * hc);
+    defer a.free(mer_o);
+    // reference A: begin (flag off path) then one attnMixes at layer 0
+    dsv41.prompt.prompt_batch = false;
+    dsv41.prompt.zero_part = true;
+    try m.fillBegin(0, 0);
+    try dsv41.prompt.begin(e, &m.ch, m.ids64[0..n], 0, m.host_pos);
+    dsv41.prompt.prompt_batch = false;
+    try zeroPart(m, 2 * n);
+    try m.stream.synchronize();
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_id), m.ch.ids + (n - 1) * 8);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_h), m.ch.h + (n - 1) * hcd * 2);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_p), m.ch.pre + (n - 1) * hc * 4);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_pt), m.ch.part + (n - 1) * nb * 4);
+    try dsv41.prompt.attnMixes(e, &m.ch, 0);
+    try m.stream.synchronize();
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_x), m.ch.x + (n - 1) * d * 2);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_q), m.ch.pre_a + (n - 1) * hc * 4);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_s), m.ch.post + (n - 1) * hc * 4);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_o), m.ch.comb + (n - 1) * hc * hc * 4);
+    // merged A/B: same A row, one attnMixes at layer 0
+    dsv41.prompt.prompt_batch = true;
+    try m.fillBegin(0, 0);
+    try dsv41.prompt.beginMerged(e, &m.ch, m.ids64[0..n], m.ids64[n .. 2 * n], m.host_pos, 0, 0, 1, base_b);
+    try zeroPart(m, 2 * n);
+    try m.stream.synchronize();
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_id), m.ch.ids + (n - 1) * 8);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_h), m.ch.h + (n - 1) * hcd * 2);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_p), m.ch.pre + (n - 1) * hc * 4);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_pt), m.ch.part + (n - 1) * nb * 4);
+    try dsv41.prompt.attnMixes(e, &m.ch, 0);
+    try m.stream.synchronize();
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_x), m.ch.x + (n - 1) * d * 2);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_q), m.ch.pre_a + (n - 1) * hc * 4);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_s), m.ch.post + (n - 1) * hc * 4);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_o), m.ch.comb + (n - 1) * hc * hc * 4);
+    const dd = struct {
+        fn f(x: anytype, y: anytype) f32 {
+            var v: f32 = 0;
+            if (@typeInfo(@TypeOf(x)) == .pointer) return v;
+            return v;
+        }
+    };
+    _ = dd;
+    var in_h: f32 = 0;
+    for (ref_h, mer_h) |x, y| in_h = @max(in_h, @abs(bf16f(x) - bf16f(y)));
+    var in_p: f32 = 0;
+    for (ref_p, mer_p) |x, y| in_p = @max(in_p, @abs(x - y));
+    var in_pt: f32 = 0;
+    for (ref_pt, mer_pt) |x, y| in_pt = @max(in_pt, @abs(x - y));
+    var out_x: f32 = 0;
+    for (ref_x, mer_x) |x, y| out_x = @max(out_x, @abs(bf16f(x) - bf16f(y)));
+    var out_q: f32 = 0;
+    for (ref_q, mer_q) |x, y| out_q = @max(out_q, @abs(x - y));
+    var out_s: f32 = 0;
+    for (ref_s, mer_s) |x, y| out_s = @max(out_s, @abs(x - y));
+    var out_o: f32 = 0;
+    for (ref_o, mer_o) |x, y| out_o = @max(out_o, @abs(x - y));
+    const exact = ref_id[0] == mer_id[0] and in_h == 0 and in_p == 0 and in_pt == 0 and out_x == 0 and out_q == 0 and out_s == 0 and out_o == 0;
+    try w.print("{{\"rank\": {d}, \"merge_iso\": {{\"len\": {d}, \"ref_id\": {d}, \"mer_id\": {d}, \"in_h\": {d:.9}, \"in_pre\": {d:.9}, \"in_part\": {d:.9}, \"out_x\": {d:.9}, \"out_prea\": {d:.9}, \"out_post\": {d:.9}, \"out_comb\": {d:.9}, \"exact\": {}}}}}\n", .{ rank, len, ref_id[0], mer_id[0], in_h, in_p, in_pt, out_x, out_q, out_s, out_o, exact });
+    try w.flush();
+    return if (exact) 0 else 1;
+}
+
 fn hcpreTest(m: *dsv41.model.Model, w: anytype, a: std.mem.Allocator, rank: u32) !u8 {
     const e = &m.eng;
     const c = e.c;
@@ -1176,6 +1295,7 @@ pub fn main(init: std.process.Init) !u8 {
     var merge_bench: ?usize = null; // --merge-bench N: separate vs merged N-token prompts, timed
     var attn_test = false; // --attn-test 1: the aux sparse_attn determinism gate
     var hcpre_test = false; // --hcpre-test 1: the non-posted hcPre determinism/stale-part gate
+    var merge_iso: ?usize = null; // --merge-iso N: the isolated layer-0 A row snapshot
     var ai: usize = 8;
     while (ai + 1 < args.len) : (ai += 2) {
         const key = args[ai];
@@ -1224,6 +1344,8 @@ pub fn main(init: std.process.Init) !u8 {
             attn_test = !std.mem.eql(u8, val, "0");
         } else if (std.mem.eql(u8, key, "--hcpre-test")) {
             hcpre_test = !std.mem.eql(u8, val, "0");
+        } else if (std.mem.eql(u8, key, "--merge-iso")) {
+            merge_iso = try std.fmt.parseInt(usize, val, 10);
         } else if (std.mem.eql(u8, key, "--rdma")) {
             o.rdma_devices = val;
         } else if (std.mem.eql(u8, key, "--profile")) {
@@ -1275,6 +1397,15 @@ pub fn main(init: std.process.Init) !u8 {
     // engram_aio (rank-local: --side, --aio; engram_aio only with the Engram tables)
     try w.print("{{\"rank\": {d}, \"loaded_s\": {d:.1}, \"pool\": {d}, \"context\": {d}, \"drafts\": {}, \"arena_used\": {d}, \"arena_reserved\": {d}, \"replay_floor\": {}, \"side\": {}, \"engram_aio\": {}}}\n", .{ o.rank, seconds(t0, io), o.pool, m.context_cap, m.drafting(), m.arena.used, m.arena.reserved, dsv41.prompt.replay_floor, o.side, m.aio != null });
     try w.flush();
+
+    if (merge_iso) |len| {
+        const code = mergeIso(m, len, w, a, o.rank) catch |err| {
+            try w.print("{{\"rank\": {d}, \"merge_iso_error\": \"{s}\"}}\n", .{ o.rank, @errorName(err) });
+            try w.flush();
+            std.c._exit(1);
+        };
+        std.c._exit(code);
+    }
 
     if (hcpre_test) {
         const code = hcpreTest(m, w, a, o.rank) catch |err| {
