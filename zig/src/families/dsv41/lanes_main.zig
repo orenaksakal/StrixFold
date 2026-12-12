@@ -737,6 +737,46 @@ fn mergeIso(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator,
     for (0..e.world) |q| try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_ga[q * d ..][0..d]), m.ch.hc_g + (q * n + n - 1) * d * 4);
     for (0..e.world) |q| try gpu.copyD2DAsync(m.ctx.d, m.stream.handle, m.ch.ga + (q * 2 * n) * d * 4, m.ch.hc_g + q * n * d * 4, n * d * 4);
     try m.stream.synchronize();
+    // B's attention/gather, as fillMerged's second segment
+    {
+        const lay0 = e.w.layers[0];
+        const hl0 = e.heads();
+        const ih0 = c.index_heads;
+        const id0 = c.index_head_dim;
+        var vb = m.ch;
+        vb.n = n;
+        vb.start = 0;
+        vb.ga = m.ch.hc_g;
+        vb.x += n * d * 2;
+        vb.qa += n * lay0.wq_a.n * 2;
+        vb.y += n * c.head_dim * 2;
+        vb.qr += n * lay0.wq_a.n * 2;
+        vb.q += n * hl0 * c.head_dim * 2;
+        vb.o += n * hl0 * c.head_dim * 2;
+        vb.u += n * lay0.groups * lay0.wo_a[0].n * 2;
+        if (vb.pa != 0) vb.pa += n * d * 4;
+        vb.pos += n * 8;
+        vb.neg += n * 8;
+        vb.vis += n * 8;
+        vb.cidx += n * c.index_topk * 8;
+        vb.cidxp += n * (c.index_topk + 16) * 8;
+        vb.wl += n * ih0 * 4;
+        vb.iw += n * ih0 * 2;
+        vb.iq += n * ih0 * id0 * 2;
+        vb.iq4 += n * ih0 * id0 * 2;
+        vb.kvc += n * c.head_dim * 4;
+        vb.scc += n * c.head_dim * 4;
+        vb.lat += n * c.head_dim * 2;
+        vb.lat2 += n * c.head_dim * 2;
+        vb.ik += n * id0 * 2;
+        var sh_b: dsv41.prompt.Shared = .{};
+        var cs_b = try m.caches.view(e, 1, base_b);
+        try dsv41.prompt.attention(e, &vb, &cs_b, &sh_b, 0, m.rings[0] + e.ringBytes(), 0, false);
+        try dsv41.prompt.gather(e, &vb, vb.attnOut(e), m.ch.hc_g, .at(.prompt_attn, 0));
+        try m.stream.synchronize();
+        for (0..e.world) |q| try gpu.copyD2DAsync(m.ctx.d, m.stream.handle, m.ch.ga + (q * 2 * n + n) * d * 4, m.ch.hc_g + q * n * d * 4, n * d * 4);
+        try m.stream.synchronize();
+    }
     try dsv41.prompt.ffnMixes(e, &m.ch, 0);
     try m.stream.synchronize();
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_fx), m.ch.x + (n - 1) * d * 2);
@@ -758,6 +798,24 @@ fn mergeIso(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator,
     for (0..e.world) |q| try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_mg[q * d ..][0..d]), m.ch.hc_g + (q * n + n - 1) * d * 4);
     for (0..e.world) |q| try gpu.copyD2DAsync(m.ctx.d, m.stream.handle, m.ch.gm + (q * 2 * n) * d * 4, m.ch.hc_g + q * n * d * 4, n * d * 4);
     try m.stream.synchronize();
+    // B's MoE, as fillMerged's second segment
+    {
+        var vmb = m.ch;
+        vmb.n = n;
+        vmb.start = 0;
+        vmb.gm = m.ch.hc_g;
+        vmb.x += n * d * 2;
+        vmb.xf += n * d * 4;
+        vmb.pick += n * sl * 4;
+        vmb.wts += n * sl * 4;
+        vmb.logits += n * c.experts * 4;
+        try dsv41.prompt.moe(e, &vmb, 0);
+        try m.stream.synchronize();
+        try dsv41.prompt.gather(e, &vmb, vmb.moeOut(e), m.ch.hc_g, .at(.prompt_moe, 0));
+        try m.stream.synchronize();
+        for (0..e.world) |q| try gpu.copyD2DAsync(m.ctx.d, m.stream.handle, m.ch.gm + (q * 2 * n + n) * d * 4, m.ch.hc_g + q * n * d * 4, n * d * 4);
+        try m.stream.synchronize();
+    }
     dsv41.prompt.endLayer(&m.ch);
     try m.stream.synchronize();
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(mer_l1h), m.ch.h + (n - 1) * hcd * 2);
