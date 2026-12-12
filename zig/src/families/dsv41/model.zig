@@ -1137,7 +1137,7 @@ pub const Model = struct {
     /// 0's preRead for this chunk, which its frame carries to every rank (it orders a split chunk's Engram gathers).
     pub fn fillChunk(m: *Model, seq: []const i32, start: usize, n: usize, replay: usize, pre_read: bool) !bool {
         if (n == 0 or n > m.prefill_chunk or seq.len != start + n) return error.BadChunk;
-        if (m.split_min > 0) {
+        if (m.split_min > 0 and !prompt.envBatch()) {
             const s = splitAt(n, replay -| start, m.ch.cap, m.ch2.?.cap) orelse 0;
             if (s >= m.split_min or n > m.ch.cap) {
                 if (s == 0) return error.ChunkTooLong;
@@ -1205,7 +1205,9 @@ pub const Model = struct {
         }
         for (0..c.layers) |li| {
             if (li == c.layers / 2) {
-                if (!try prompt.replayCut(e, ch, &m.view, &shared, li, replay, m.host_pos)) {
+                // a batched chunk reads and writes the pool's caches by its rows' bases, not a one-stream view
+                const cs_cut: *const prompt.Caches = if (prompt.batchChunk(ch)) &m.caches else &m.view;
+                if (!try prompt.replayCut(e, ch, cs_cut, &shared, li, replay, m.host_pos)) {
                     // encoder-only: no synchronize either (as at the chunk's end below), so the next chunk's host steps
                     // run while this one's last layers do; the profile alone waits
                     if (pt) |t| {
@@ -1249,7 +1251,10 @@ pub const Model = struct {
             // for bit, U52)
             if (taps) if (std.mem.indexOfScalar(u16, c.dspark_taps.slice(), @intCast(li))) |j| try prompt.tap(e, ch, j);
             if (pt) |t| try t.mark(m.stream, .mix_attn);
-            try prompt.attention(e, ch, &m.view, &shared, li, m.ring_view[li], floor, kv_done != null and kv_done.? == li);
+            const based = prompt.batchChunk(ch);
+            const cs_at: *const prompt.Caches = if (based) &m.caches else &m.view;
+            const ring_at = if (based) m.rings[li] else m.ring_view[li];
+            try prompt.attention(e, ch, cs_at, &shared, li, ring_at, floor, kv_done != null and kv_done.? == li);
             if (pt) |t| try t.mark(m.stream, .attn);
             try prompt.gather(e, ch, ch.attnOut(e), ch.ga, .at(.prompt_attn, li));
             if (pt) |t| try t.mark(m.stream, .gather_a);

@@ -947,8 +947,9 @@ def _sparse_attn_part(Q, WSRC, WLO, COMP, CSC, IDX, POS, PM, PL, PO, SINK, OUT, 
         if spw < WIN // BN:
             nw = tl.arange(0, BN)
             pw = tl.load(POS + tl.program_id(0))
+            wlow = tl.load(WLO)
             wpw = pw - (WIN - 1) + spw * BN + nw
-            okw = wpw >= 0
+            okw = wpw >= wlow
             sw = tl.where(okw, wpw % ring_size, 0)
             if HAS_BASE:
                 sw = sw + tl.load(RBASE + tl.program_id(0))
@@ -977,7 +978,7 @@ def _sparse_attn_part(Q, WSRC, WLO, COMP, CSC, IDX, POS, PM, PL, PO, SINK, OUT, 
     for b in range(sp, NBLK, SPLITS):
         if b < WB:
             wp = p - (WIN - 1) + b * BN + n
-            ok = wp >= 0
+            ok = wp >= wlo
             if RING:
                 slot = wp % ring_size
             else:
