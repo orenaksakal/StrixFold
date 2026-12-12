@@ -72,6 +72,8 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     defer a.free(got_a);
     const got_b = try a.alloc(f32, count);
     defer a.free(got_b);
+    const ref_on = try a.alloc(f32, count);
+    defer a.free(ref_on);
     const base_b = (len + 1) / 2 * 2; // even: ratio 2's view
     // a reference fill must not reuse the previous prompt's Engram ahead rows
     if (m.ahead) |th| th.join();
@@ -82,6 +84,15 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     _ = try m.fillChunk(ids_a, 0, len, 0, false);
     try m.stream.synchronize();
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_a), m.promptLogits());
+    // A alone with the flag on: the based ring at this row count, no second sequence
+    if (m.ahead) |th| th.join();
+    m.ahead = null;
+    if (m.eh) |*eh| eh.ahead_ready = .{ false, false };
+    dsv41.prompt.prompt_batch = true;
+    try m.fillBegin(0, 0);
+    _ = try m.fillChunk(ids_a, 0, len, 0, false);
+    try m.stream.synchronize();
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_on), m.promptLogits());
     if (m.ahead) |th| th.join();
     m.ahead = null;
     if (m.eh) |*eh| eh.ahead_ready = .{ false, false };
@@ -102,6 +113,12 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     var brmax: usize = 0;
     var adiff: f32 = 0;
     var bdiff: f32 = 0;
+    var ondiff: f32 = 0;
+    var on_max: usize = 0;
+    for (ref_on, 0..) |v, i| {
+        if (v > ref_on[on_max]) on_max = i;
+        ondiff = @max(ondiff, @abs(v - ref_a[i]));
+    }
     for (got_a, 0..) |v, i| {
         if (v > got_a[amax]) amax = i;
         if (ref_a[i] > ref_a[armax]) armax = i;
