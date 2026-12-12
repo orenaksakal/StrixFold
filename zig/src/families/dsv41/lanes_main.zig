@@ -450,9 +450,9 @@ fn hcpreTest(m: *dsv41.model.Model, w: anytype, a: std.mem.Allocator, rank: u32)
     const dp = try dev.take(m, rows * hc * 4);
     try dsv41.prompt.upload(e, dh, ha.ptr, rows * hrow * 2);
     try dsv41.prompt.upload(e, dp, pa.ptr, rows * hc * 4);
-    var p0 = try a.alloc(f32, rows * nb * 32);
+    const p0 = try a.alloc(f32, rows * nb * 32);
     defer a.free(p0);
-    var p1 = try a.alloc(f32, rows * nb * 32);
+    const p1 = try a.alloc(f32, rows * nb * 32);
     defer a.free(p1);
     @memset(p0, 0);
     @memset(p1, 1.0);
