@@ -87,6 +87,9 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     defer a.free(tr_m);
     var t_a = dsv41.prompt.Trace{ .row = len - 1, .buf = tr_a };
     var t_m = dsv41.prompt.Trace{ .row = len - 1, .buf = tr_m };
+    const tr_b = try a.alloc(u16, (@as(usize, e.c.layers) + 2) * stride);
+    defer a.free(tr_b);
+    var t_b = dsv41.prompt.Trace{ .row = len - 1, .buf = tr_b };
     // a reference fill must not reuse the previous prompt's Engram ahead rows
     if (m.ahead) |th| th.join();
     m.ahead = null;
@@ -110,9 +113,11 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
     if (m.ahead) |th| th.join();
     m.ahead = null;
     if (m.eh) |*eh| eh.ahead_ready = .{ false, false };
+    dsv41.prompt.trace = &t_b;
     try m.fillBegin(1, base_b);
     _ = try m.fillChunk(ids_b, 0, len, 0, false);
     try m.stream.synchronize();
+    dsv41.prompt.trace = null;
     try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(ref_b), m.promptLogits());
     dsv41.prompt.prompt_batch = true;
     dsv41.prompt.trace = &t_m;
@@ -145,6 +150,8 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
         if (ref_b[i] > ref_b[brmax]) brmax = i;
         bdiff = @max(bdiff, @abs(v - ref_b[i]));
     }
+    var emb_b: f32 = 0;
+    for (0..stride) |j| emb_b = @max(emb_b, @abs(bf16f(tr_m[j]) - bf16f(tr_b[j])));
     var first: ?usize = null;
     var fmax: f32 = 0;
     const steps = @min(t_a.at / stride, t_m.at / stride);
@@ -160,7 +167,7 @@ fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator
             fmax = d;
         }
     }
-    try w.print("{{\"rank\": {d}, \"merge_test\": {{\"len\": {d}, \"a_exact\": {}, \"b_exact\": {}, \"a_argmax\": {d}, \"a_ref_argmax\": {d}, \"b_argmax\": {d}, \"b_ref_argmax\": {d}, \"a_maxdiff\": {d:.6}, \"b_maxdiff\": {d:.6}, \"on_exact\": {}, \"on_maxdiff\": {d:.6}, \"trace_steps\": {d}, \"trace_first\": {}, \"trace_maxdiff\": {d:.6}}}}}\n", .{ rank, len, a_ok, b_ok, amax, armax, bmax, brmax, adiff, bdiff, std.mem.eql(u8, std.mem.sliceAsBytes(ref_on), std.mem.sliceAsBytes(ref_a)), ondiff, steps, first orelse 9999, fmax });
+    try w.print("{{\"rank\": {d}, \"merge_test\": {{\"len\": {d}, \"a_exact\": {}, \"b_exact\": {}, \"a_argmax\": {d}, \"a_ref_argmax\": {d}, \"b_argmax\": {d}, \"b_ref_argmax\": {d}, \"a_maxdiff\": {d:.6}, \"b_maxdiff\": {d:.6}, \"on_exact\": {}, \"on_maxdiff\": {d:.6}, \"trace_steps\": {d}, \"trace_first\": {}, \"trace_maxdiff\": {d:.6}, \"emb_vs_b\": {d:.6}}}}}\n", .{ rank, len, a_ok, b_ok, amax, armax, bmax, brmax, adiff, bdiff, std.mem.eql(u8, std.mem.sliceAsBytes(ref_on), std.mem.sliceAsBytes(ref_a)), ondiff, steps, first orelse 9999, fmax, emb_b });
     try w.flush();
     return if (a_ok and b_ok) 0 else 1;
 }
