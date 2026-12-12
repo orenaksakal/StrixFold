@@ -248,7 +248,7 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     defer a.free(mer_mo);
     var f_a = dsv41.prompt.StageFfn{ .layer = 0, .row = len - 1, .x = ref_x, .moe = ref_mo };
     var f_m = dsv41.prompt.StageFfn{ .layer = 0, .row = len - 1, .x = mer_x, .moe = mer_mo };
-    const steps: usize = @as(usize, e.c.layers) + 2;
+    const steps: usize = @as(usize, e.c.layers) + 8;
     const hc = e.c.hc;
     const hcd = hc * e.c.hidden;
     const th_a = try a.alloc(u16, steps * hcd);
