@@ -2459,16 +2459,17 @@ pub fn stageGm(e: *const Engine, ch: *const Chunk, li: usize) !void {
     try e.s.synchronize();
 }
 
-pub const EmbSnap = struct { row: usize, h: []u16, pre: []f32 };
+pub const EmbSnap = struct { row: usize, h: []u16, pre: []f32, id: []i64 };
 pub var emb_snap: ?*EmbSnap = null;
 pub fn embSnap(e: *const Engine, ch: *const Chunk) !void {
     const s = emb_snap orelse return;
     const hc = e.c.hc;
     const d = e.c.hidden;
-    if (s.h.len < hc * d or s.pre.len < hc) return error.TraceFull;
+    if (s.h.len < hc * d or s.pre.len < hc or s.id.len < 1) return error.TraceFull;
     try e.s.synchronize();
     try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.h[0 .. hc * d]), ch.h + s.row * hc * d * 2);
     try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.pre[0..hc]), ch.pre + s.row * hc * 4);
+    try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.id[0..1]), ch.ids + s.row * 8);
     try e.s.synchronize();
 }
 

@@ -338,8 +338,12 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     defer a.free(ref_ep);
     const mer_ep = try a.alloc(f32, hc);
     defer a.free(mer_ep);
-    var en_a = dsv41.prompt.EmbSnap{ .row = len - 1, .h = ref_eh, .pre = ref_ep };
-    var en_m = dsv41.prompt.EmbSnap{ .row = len - 1, .h = mer_eh, .pre = mer_ep };
+    const ref_id = try a.alloc(i64, 1);
+    defer a.free(ref_id);
+    const mer_id = try a.alloc(i64, 1);
+    defer a.free(mer_id);
+    var en_a = dsv41.prompt.EmbSnap{ .row = len - 1, .h = ref_eh, .pre = ref_ep, .id = ref_id };
+    var en_m = dsv41.prompt.EmbSnap{ .row = len - 1, .h = mer_eh, .pre = mer_ep, .id = mer_id };
     const ref_hp = try a.alloc(u16, hcd);
     defer a.free(ref_hp);
     const mer_hp = try a.alloc(u16, hcd);
@@ -511,6 +515,7 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     for (0..hc * hc) |i| st_comb = @max(st_comb, @abs(sc_a[i] - sc_m[i]));
     for (0..1280) |i| st_part = @max(st_part, @abs(srp_a[i] - srp_m[i]));
     try w.print("{{\"rank\": {d}, \"merge_bench\": {{\"len\": {d}, \"separate_ms\": {d:.3}, \"merged_ms\": {d:.3}, \"speedup\": {d:.3}, \"exact\": {}, \"sync\": {}, \"compact_exact\": {}, \"pick_exact\": {}, \"wts_max\": {d:.6}, \"x_max\": {d:.6}, \"mo_max\": {d:.6}, \"ao_max\": {d:.6}, \"ga_max\": {d:.6}, \"xa_max\": {d:.6}, \"pc_h\": {d:.6}, \"pc_pre\": {d:.6}}}}}\n", .{ rank, len, sep_ms, mer_ms, sep_ms / mer_ms, exact, dsv41.prompt.bench_sync, compact_exact, pick_exact, wts_max, x_max, mo_max, ao_max, ga_max, xa_max, pc_h, pc_p });
+    try w.print("{{\"rank\": {d}, \"emb_row\": {{\"ref_id\": {d}, \"mer_id\": {d}, \"ref_pre\": [{d:.3},{d:.3},{d:.3},{d:.3}], \"mer_pre\": [{d:.3},{d:.3},{d:.3},{d:.3}], \"ref_h0\": {d:.6}, \"mer_h0\": {d:.6}}}}}\n", .{ rank, ref_id[0], mer_id[0], ref_ep[0], ref_ep[1], ref_ep[2], ref_ep[3], mer_ep[0], mer_ep[1], mer_ep[2], mer_ep[3], bf16f(ref_eh[0]), bf16f(mer_eh[0]) });
     try w.print("{{\"rank\": {d}, \"emb_snap\": {{\"ref_mer_h\": {d:.6}, \"ref_mer_pre\": {d:.6}, \"ref_drift_h\": {d:.6}, \"ref_drift_pre\": {d:.6}, \"mer_drift_h\": {d:.6}, \"mer_drift_pre\": {d:.6}}}}}\n", .{ rank, eh_e, ep_e, rd_h, rd_p, md_h, md_p });
     try w.print("{{\"rank\": {d}, \"hc_snap\": {{\"in_h\": {d:.6}, \"in_pre\": {d:.6}, \"in_part\": {d:.6}, \"out_x\": {d:.6}, \"out_prea\": {d:.6}, \"out_post\": {d:.6}, \"out_comb\": {d:.6}}}}}\n", .{ rank, sn_ih, sn_ip, sn_ipart, sn_ox, sn_oprea, sn_opost, sn_ocomb });
     try w.print("{{\"rank\": {d}, \"merge_state\": {{\"emb_h\": {d:.6}, \"emb_pre\": {d:.6}, \"l0_h\": {d:.6}, \"l0_pre\": {d:.6}, \"st_pre\": {d:.6}, \"st_prea\": {d:.6}, \"st_post\": {d:.6}, \"st_comb\": {d:.6}, \"st_part\": {d:.6}}}}}\n", .{ rank, emb_h, emb_p, l0h, l0p, st_pre, st_prea, st_post, st_comb, st_part });
