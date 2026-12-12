@@ -2365,6 +2365,27 @@ pub const Trace = struct { row: usize, buf: []u16, at: usize = 0 };
 /// A test-only one-layer attention output trace (the merge gate): row `row` of layer `layer`'s fp32 partial.
 pub const StageAttn = struct { layer: usize, row: usize, out: []f32 };
 pub var stage_attn: ?*StageAttn = null;
+pub const StageFfn = struct { layer: usize, row: usize, x: []u16, moe: []f32 };
+pub var stage_ffn: ?*StageFfn = null;
+pub fn stageFfnX(e: *const Engine, ch: *const Chunk, li: usize) !void {
+    const s = stage_ffn orelse return;
+    if (s.layer != li) return;
+    const d = e.c.hidden;
+    if (s.x.len < d) return error.TraceFull;
+    try e.s.synchronize();
+    try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.x[0..d]), ch.x + s.row * d * 2);
+    try e.s.synchronize();
+}
+pub fn stageFfnMoe(e: *const Engine, ch: *const Chunk, li: usize) !void {
+    const s = stage_ffn orelse return;
+    if (s.layer != li) return;
+    const d = e.c.hidden;
+    if (s.moe.len < d) return error.TraceFull;
+    try e.s.synchronize();
+    try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.moe[0..d]), ch.moeOut(e) + s.row * d * 4);
+    try e.s.synchronize();
+}
+
 pub const StageGather = struct { layer: usize, row: usize, out: []f32 };
 pub var stage_gather: ?*StageGather = null;
 pub fn stageGather(e: *const Engine, ch: *const Chunk, li: usize) !void {
