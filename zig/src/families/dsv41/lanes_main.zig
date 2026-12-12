@@ -281,8 +281,8 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     defer a.free(sc_m);
     const srp_m = try a.alloc(f32, 1280);
     defer a.free(srp_m);
-    var ss_a = dsv41.prompt.StageState{ .layer = 0, .row = len - 1, .pre = sp_a, .prea = spa_a, .post = sq_a, .comb = sc_a, .part = srp_a };
-    var ss_m = dsv41.prompt.StageState{ .layer = 0, .row = len - 1, .pre = sp_m, .prea = spa_m, .post = sq_m, .comb = sc_m, .part = srp_m };
+    var ss_a = dsv41.prompt.StageState{ .layer = 0, .row = len - 1, .pre = sp_a, .prea = spa_a, .post = sq_a, .comb = sc_a, .part = srp_a, .pre19 = &.{}, .post19 = &.{} };
+    var ss_m = dsv41.prompt.StageState{ .layer = 0, .row = len - 1, .pre = sp_m, .prea = spa_m, .post = sq_m, .comb = sc_m, .part = srp_m, .pre19 = &.{}, .post19 = &.{} };
     const ref_ao = try a.alloc(f32, e.c.hidden);
     defer a.free(ref_ao);
     const mer_ao = try a.alloc(f32, e.c.hidden);
