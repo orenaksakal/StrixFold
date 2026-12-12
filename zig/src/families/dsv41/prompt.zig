@@ -1189,13 +1189,17 @@ pub fn attnMixes(e: *const Engine, ch: *Chunk, li: usize) !void {
         var r0: usize = 0;
         while (r0 < ch.n) {
             const s = ch.rows.segAt(r0);
-            if (r0 == 0) try stagePre(e, ch, li);
+            if (r0 == 0) {
+                try stagePre(e, ch, li);
+                try hcSnapBefore(e, ch, li);
+            }
             if (ch.pending) {
                 const g = try hcCompact(e, ch, ch.gm, r0, s.n);
                 _ = try tri_hc.hcPrePf(e.t, ch.h + r0 * hrow, lay.hc_attn[0], lay.hc_attn[1], lay.hc_attn[2], ch.pre + r0 * prow, lay.attn_norm, c.eps, c.hc_eps, c.hc_iters, ch.x + r0 * d * 2, ch.pre_a + r0 * prow, ch.post + r0 * prow, ch.comb + r0 * combrow, ch.part + r0 * partrow, .{ .gathered = g, .world = e.world, .h_out = ch.h_alt + r0 * hrow }, s.n, d);
             } else {
                 try tri_basic.hcPre(e.t, ch.h + r0 * hrow, lay.hc_attn[0], lay.hc_attn[1], lay.hc_attn[2], ch.pre + r0 * prow, lay.attn_norm, c.eps, c.hc_eps, c.hc_iters, ch.x + r0 * d * 2, ch.pre_a + r0 * prow, ch.post + r0 * prow, ch.comb + r0 * combrow, ch.part + r0 * partrow, s.n, d);
             }
+            if (r0 == 0) try hcSnapAfter(e, ch, li);
             r0 += s.n;
         }
         if (ch.pending) {
@@ -1205,6 +1209,7 @@ pub fn attnMixes(e: *const Engine, ch: *Chunk, li: usize) !void {
         return;
     }
     try stagePre(e, ch, li);
+    try hcSnapBefore(e, ch, li);
     if (ch.pending) {
         const src = try tri_hc.hcPrePf(e.t, ch.h, lay.hc_attn[0], lay.hc_attn[1], lay.hc_attn[2], ch.pre, lay.attn_norm, c.eps, c.hc_eps, c.hc_iters, ch.x, ch.pre_a, ch.post, ch.comb, ch.part, .{ .gathered = ch.gm, .world = e.world, .h_out = ch.h_alt }, ch.n, c.hidden);
         swapStreams(ch, src);
@@ -1212,6 +1217,7 @@ pub fn attnMixes(e: *const Engine, ch: *Chunk, li: usize) !void {
     } else {
         try tri_basic.hcPre(e.t, ch.h, lay.hc_attn[0], lay.hc_attn[1], lay.hc_attn[2], ch.pre, lay.attn_norm, c.eps, c.hc_eps, c.hc_iters, ch.x, ch.pre_a, ch.post, ch.comb, ch.part, ch.n, c.hidden);
     }
+    try hcSnapAfter(e, ch, li);
 }
 
 /// mm(layer, x, out_dtype) of m rows: the prompt GEMM beyond 128 rows, the layer's own group (GROUPED) up to 128.
@@ -2448,6 +2454,45 @@ pub fn stageGm(e: *const Engine, ch: *const Chunk, li: usize) !void {
     }
     try e.s.synchronize();
     for (0..e.world) |q| try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.out[q * d ..][0..d]), ch.gm + (q * ch.n + s.row) * d * 4);
+    try e.s.synchronize();
+}
+
+pub const HcSnap = struct {
+    layer: usize,
+    row: usize,
+    h: []u16,
+    pre: []f32,
+    part: []f32,
+    x: []u16,
+    prea: []f32,
+    post: []f32,
+    comb: []f32,
+};
+pub var hc_snap: ?*HcSnap = null;
+pub fn hcSnapBefore(e: *const Engine, ch: *const Chunk, li: usize) !void {
+    const s = hc_snap orelse return;
+    if (li != s.layer) return;
+    const hc = e.c.hc;
+    const d = e.c.hidden;
+    const nb = tri_basic.hc_blocks * 32;
+    if (s.h.len < hc * d or s.pre.len < hc or s.part.len < nb) return error.TraceFull;
+    try e.s.synchronize();
+    try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.h[0 .. hc * d]), ch.h + s.row * hc * d * 2);
+    try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.pre[0..hc]), ch.pre + s.row * hc * 4);
+    try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.part[0..nb]), ch.part + s.row * nb * 4);
+    try e.s.synchronize();
+}
+pub fn hcSnapAfter(e: *const Engine, ch: *const Chunk, li: usize) !void {
+    const s = hc_snap orelse return;
+    if (li != s.layer) return;
+    const hc = e.c.hc;
+    const d = e.c.hidden;
+    if (s.x.len < d or s.prea.len < hc or s.post.len < hc or s.comb.len < hc * hc) return error.TraceFull;
+    try e.s.synchronize();
+    try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.x[0..d]), ch.x + s.row * d * 2);
+    try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.prea[0..hc]), ch.pre_a + s.row * hc * 4);
+    try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.post[0..hc]), ch.post + s.row * hc * 4);
+    try gpu.copyD2H(e.d, std.mem.sliceAsBytes(s.comb[0..hc * hc]), ch.comb + s.row * hc * hc * 4);
     try e.s.synchronize();
 }
 
