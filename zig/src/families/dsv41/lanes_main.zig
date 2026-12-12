@@ -52,6 +52,146 @@ fn stoppedHere(io: std.Io) bool {
 
 /// --merge-test N: two deterministic N-token prompts (A, B) through separate fills (the served one-sequence path) and
 /// then one merged fill (TF_DS_PROMPT_BATCH), both ranks, and a byte comparison of each sequence's last-row logits.
+
+fn bf16Of(x: f32) u16 {
+    return @truncate(@as(u32, @bitCast(x)) >> 16);
+}
+
+/// --hc-test: the aux hcMixPf gate. Two identical-input launches with different stale part contents, then a 16-row
+/// launch whose first 8 rows are the same inputs; compare the outputs' bits.
+fn hcTest(m: *dsv41.model.Model, w: anytype, a: std.mem.Allocator, rank: u32) !u8 {
+    const e = &m.eng;
+    const c = e.c;
+    const d = c.hidden;
+    const hc = c.hc;
+    const world = e.world;
+    const nb = dsv41.tri_basic.hc_blocks;
+    const rows = 8;
+    const big = 16;
+    const lay = e.w.layers[0];
+    const hrow = hc * d;
+    const ha = try a.alloc(u16, rows * hrow);
+    defer a.free(ha);
+    const pa = try a.alloc(f32, rows * hc);
+    defer a.free(pa);
+    const ga = try a.alloc(f32, @as(usize, world) * rows * d);
+    defer a.free(ga);
+    const hb = try a.alloc(u16, big * hrow);
+    defer a.free(hb);
+    const pb = try a.alloc(f32, big * hc);
+    defer a.free(pb);
+    const gb = try a.alloc(f32, @as(usize, world) * big * d);
+    defer a.free(gb);
+    for (0..rows * hrow) |i| ha[i] = bf16Of(@as(f32, @floatFromInt((i * 13) % 101)) * 0.02 - 1.0);
+    for (0..rows * hc) |i| pa[i] = @as(f32, @floatFromInt((i * 11) % 17)) * 0.03 - 0.2;
+    for (0..@as(usize, world) * rows * d) |i| ga[i] = @as(f32, @floatFromInt((i * 7) % 43)) * 0.05 - 0.8;
+    @memcpy(hb[0 .. rows * hrow], ha);
+    @memcpy(pb[0 .. rows * hc], pa);
+    @memcpy(gb[0 .. @as(usize, world) * rows * d], ga);
+    for (rows * hrow..big * hrow) |i| hb[i] = bf16Of(@as(f32, @floatFromInt((i * 17) % 89)) * 0.02 - 0.9);
+    for (rows * hc..big * hc) |i| pb[i] = @as(f32, @floatFromInt((i * 5) % 13)) * 0.04 - 0.1;
+    for (@as(usize, world) * rows * d..@as(usize, world) * big * d) |i| gb[i] = @as(f32, @floatFromInt((i * 3) % 31)) * 0.06 - 0.7;
+
+    const dev = struct {
+        fn take(md: *dsv41.model.Model, bytes: usize) !u64 {
+            return md.arena.take(bytes);
+        }
+    };
+    const hA = try dev.take(m, rows * hrow * 2);
+    const pA = try dev.take(m, rows * hc * 4);
+    const gA = try dev.take(m, @as(usize, world) * rows * d * 4);
+    const oA = try dev.take(m, rows * d * 2);
+    const qA = try dev.take(m, rows * hc * 4);
+    const sA = try dev.take(m, rows * hc * 4);
+    const cA = try dev.take(m, rows * hc * hc * 4);
+    const rA = try dev.take(m, rows * nb * 32 * 4);
+    const xA = try dev.take(m, rows * hrow * 2);
+    const hB = try dev.take(m, big * hrow * 2);
+    const pB = try dev.take(m, big * hc * 4);
+    const gB = try dev.take(m, @as(usize, world) * big * d * 4);
+    const oB = try dev.take(m, big * d * 2);
+    const qB = try dev.take(m, big * hc * 4);
+    const sB = try dev.take(m, big * hc * 4);
+    const cB = try dev.take(m, big * hc * hc * 4);
+    const rB = try dev.take(m, big * nb * 32 * 4);
+    const xB = try dev.take(m, big * hrow * 2);
+    try dsv41.prompt.upload(e, hA, ha.ptr, rows * hrow * 2);
+    try dsv41.prompt.upload(e, pA, pa.ptr, rows * hc * 4);
+    try dsv41.prompt.upload(e, gA, ga.ptr, @as(usize, world) * rows * d * 4);
+    try dsv41.prompt.upload(e, hB, hb.ptr, big * hrow * 2);
+    try dsv41.prompt.upload(e, pB, pb.ptr, big * hc * 4);
+    try dsv41.prompt.upload(e, gB, gb.ptr, @as(usize, world) * big * d * 4);
+    const part0 = try a.alloc(f32, rows * nb * 32);
+    defer a.free(part0);
+    const part1 = try a.alloc(f32, rows * nb * 32);
+    defer a.free(part1);
+    @memset(part0, 0);
+    @memset(part1, 1.0);
+    try dsv41.prompt.upload(e, rA, part0.ptr, rows * nb * 32 * 4);
+    _ = try dsv41.tri_hc.hcPrePf(e.t, hA, lay.hc_attn[0], lay.hc_attn[1], lay.hc_attn[2], pA, lay.attn_norm, c.eps, c.hc_eps, c.hc_iters, oA, qA, sA, cA, rA, .{ .gathered = gA, .world = world, .h_out = xA }, rows, d);
+    try e.s.synchronize();
+    const r_o = try a.alloc(u16, rows * d);
+    defer a.free(r_o);
+    const r_q = try a.alloc(f32, rows * hc);
+    defer a.free(r_q);
+    const r_s = try a.alloc(f32, rows * hc);
+    defer a.free(r_s);
+    const r_c = try a.alloc(f32, rows * hc * hc);
+    defer a.free(r_c);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(r_o), oA);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(r_q), qA);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(r_s), sA);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(r_c), cA);
+    // second launch, identical inputs, different stale part
+    const rA2 = try dev.take(m, rows * nb * 32 * 4);
+    try dsv41.prompt.upload(e, rA2, part1.ptr, rows * nb * 32 * 4);
+    _ = try dsv41.tri_hc.hcPrePf(e.t, hA, lay.hc_attn[0], lay.hc_attn[1], lay.hc_attn[2], pA, lay.attn_norm, c.eps, c.hc_eps, c.hc_iters, oA, qA, sA, cA, rA2, .{ .gathered = gA, .world = world, .h_out = xA }, rows, d);
+    try e.s.synchronize();
+    const t_o = try a.alloc(u16, rows * d);
+    defer a.free(t_o);
+    const t_q = try a.alloc(f32, rows * hc);
+    defer a.free(t_q);
+    const t_s = try a.alloc(f32, rows * hc);
+    defer a.free(t_s);
+    const t_c = try a.alloc(f32, rows * hc * hc);
+    defer a.free(t_c);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(t_o), oA);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(t_q), qA);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(t_s), sA);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(t_c), cA);
+    const same = std.mem.eql(u8, std.mem.sliceAsBytes(r_o), std.mem.sliceAsBytes(t_o)) and
+        std.mem.eql(u8, std.mem.sliceAsBytes(r_q), std.mem.sliceAsBytes(t_q)) and
+        std.mem.eql(u8, std.mem.sliceAsBytes(r_s), std.mem.sliceAsBytes(t_s)) and
+        std.mem.eql(u8, std.mem.sliceAsBytes(r_c), std.mem.sliceAsBytes(t_c));
+    // 16-row launch, first 8 rows' inputs identical
+    try dsv41.prompt.upload(e, rB, part0.ptr, rows * nb * 32 * 4);
+    _ = try dsv41.tri_hc.hcPrePf(e.t, hB, lay.hc_attn[0], lay.hc_attn[1], lay.hc_attn[2], pB, lay.attn_norm, c.eps, c.hc_eps, c.hc_iters, oB, qB, sB, cB, rB, .{ .gathered = gB, .world = world, .h_out = xB }, big, d);
+    try e.s.synchronize();
+    const u_o = try a.alloc(u16, big * d);
+    defer a.free(u_o);
+    const u_q = try a.alloc(f32, big * hc);
+    defer a.free(u_q);
+    const u_s = try a.alloc(f32, big * hc);
+    defer a.free(u_s);
+    const u_c = try a.alloc(f32, big * hc * hc);
+    defer a.free(u_c);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(u_o), oB);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(u_q), qB);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(u_s), sB);
+    try gpu.copyD2H(m.ctx.d, std.mem.sliceAsBytes(u_c), cB);
+    const rows_ok = std.mem.eql(u8, std.mem.sliceAsBytes(r_o[0 .. rows * d]), std.mem.sliceAsBytes(u_o[0 .. rows * d])) and
+        std.mem.eql(u8, std.mem.sliceAsBytes(r_q), std.mem.sliceAsBytes(u_q[0 .. rows * hc])) and
+        std.mem.eql(u8, std.mem.sliceAsBytes(r_s), std.mem.sliceAsBytes(u_s[0 .. rows * hc])) and
+        std.mem.eql(u8, std.mem.sliceAsBytes(r_c), std.mem.sliceAsBytes(u_c[0 .. rows * hc * hc]));
+    var pd: f32 = 0;
+    for (r_s, t_s) |x, y| pd = @max(pd, @abs(x - y));
+    var bd: f32 = 0;
+    for (r_s, u_s[0 .. rows * hc]) |x, y| bd = @max(bd, @abs(x - y));
+    try w.print("{{\"rank\": {d}, \"hc_test\": {{\"same_exact\": {}, \"rows_exact\": {}, \"post_same_diff\": {d:.9}, \"post_rows_diff\": {d:.9}}}}}\n", .{ rank, same, rows_ok, pd, bd });
+    try w.flush();
+    return if (same and rows_ok) 0 else 1;
+}
+
 fn bf16f(x: u16) f32 {
     return @bitCast(@as(u32, x) << 16);
 }
@@ -411,6 +551,7 @@ pub fn main(init: std.process.Init) !u8 {
     var serial = false; // --serial 1: every stream without drafts (one row a round)
     var fix_k: ?usize = null; // --fix-k K: every drafted stream verifies K drafts a round (a cost measurement)
     var merge_test: ?usize = null; // --merge-test N: two N-token prompts, separate vs merged, then exit
+    var hc_test = false; // --hc-test 1: the aux hcMixPf same-input/row-count gate
     var ai: usize = 8;
     while (ai + 1 < args.len) : (ai += 2) {
         const key = args[ai];
@@ -451,6 +592,8 @@ pub fn main(init: std.process.Init) !u8 {
             fix_k = try std.fmt.parseInt(usize, val, 10);
         } else if (std.mem.eql(u8, key, "--merge-test")) {
             merge_test = try std.fmt.parseInt(usize, val, 10);
+        } else if (std.mem.eql(u8, key, "--hc-test")) {
+            hc_test = !std.mem.eql(u8, val, "0");
         } else if (std.mem.eql(u8, key, "--rdma")) {
             o.rdma_devices = val;
         } else if (std.mem.eql(u8, key, "--profile")) {
@@ -502,6 +645,15 @@ pub fn main(init: std.process.Init) !u8 {
     // engram_aio (rank-local: --side, --aio; engram_aio only with the Engram tables)
     try w.print("{{\"rank\": {d}, \"loaded_s\": {d:.1}, \"pool\": {d}, \"context\": {d}, \"drafts\": {}, \"arena_used\": {d}, \"arena_reserved\": {d}, \"replay_floor\": {}, \"side\": {}, \"engram_aio\": {}}}\n", .{ o.rank, seconds(t0, io), o.pool, m.context_cap, m.drafting(), m.arena.used, m.arena.reserved, dsv41.prompt.replay_floor, o.side, m.aio != null });
     try w.flush();
+
+    if (hc_test) {
+        const code = hcTest(m, w, a, o.rank) catch |err| {
+            try w.print("{{\"rank\": {d}, \"hc_test_error\": \"{s}\"}}\n", .{ o.rank, @errorName(err) });
+            try w.flush();
+            std.c._exit(1);
+        };
+        std.c._exit(code);
+    }
 
     if (merge_test) |len| {
         const code = mergeTest(m, len, w, a, o.rank) catch |err| {
