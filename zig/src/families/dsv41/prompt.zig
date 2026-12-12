@@ -381,6 +381,10 @@ test "rowBases: two sequences' slots, extents and ring positions" {
 /// TF_DS_PROMPT_BATCH=1: a prompt pass may carry rows from more than one sequence (default off: one sequence).
 pub var prompt_batch = false;
 
+/// A test-only switch (the merge gate): skip the Engram layers in both the reference and merged fills, to tell an
+/// Engram window bug from a row-count-dependent shared kernel.
+pub var skip_engram = false;
+
 /// Read TF_DS_PROMPT_BATCH (0/1) into prompt_batch (the served env -i passes SERVE_ENV's value).
 pub fn envBatch() bool {
     if (std.c.getenv("TF_DS_PROMPT_BATCH")) |v| prompt_batch = !std.mem.eql(u8, std.mem.span(v), "0");

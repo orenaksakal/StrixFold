@@ -54,6 +54,7 @@ fn stoppedHere(io: std.Io) bool {
 /// then one merged fill (TF_DS_PROMPT_BATCH), both ranks, and a byte comparison of each sequence's last-row logits.
 fn mergeTest(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocator, rank: u32) !u8 {
     const e = &m.eng;
+    dsv41.prompt.skip_engram = std.c.getenv("TF_DS_MERGE_NO_ENGRAM") != null;
     if (len == 0 or len > e.c.window or 2 * len > m.ch.cap) return error.BadMergeTest;
     const ids_a = try a.alloc(i32, len);
     defer a.free(ids_a);

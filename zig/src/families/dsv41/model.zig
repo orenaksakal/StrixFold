@@ -1185,7 +1185,7 @@ pub const Model = struct {
         try prompt.beginMerged(e, &m.ch, m.ids64[0..n], m.ids64[n .. 2 * n], m.host_pos, slot_a, base_a, slot_b, base_b);
         var shared: prompt.Shared = .{};
         for (0..c.layers) |li| {
-            if (e.w.layers[li].engram_wkv != null) {
+            if (!prompt.skip_engram and e.w.layers[li].engram_wkv != null) {
                 const eh = if (m.eh) |*x| x else return error.NoEngramTables;
                 try prompt.engramApplyMerged(e, &m.ch, eh, li, &.{
                     .{ .row = 0, .n = n, .seq = a, .start = 0 },
@@ -1230,7 +1230,7 @@ pub const Model = struct {
         m.ahead = null;
         m.ahead_planned = false;
         defer if (ahead) |th| th.join();
-        if (m.eh) |*eh| {
+        if (!prompt.skip_engram) if (m.eh) |*eh| {
             if (ahead != null and (eh.ahead_start != start or eh.ahead_n != n)) {
                 ahead.?.join();
                 ahead = null;
@@ -1259,7 +1259,7 @@ pub const Model = struct {
                 floor = replay;
                 kv_done = li;
             }
-            if (e.w.layers[li].engram_wkv != null) {
+            if (!prompt.skip_engram and e.w.layers[li].engram_wkv != null) {
                 const eh = if (m.eh) |*x| x else return error.NoEngramTables;
                 if (ahead) |th| {
                     th.join();
@@ -1372,7 +1372,7 @@ pub const Model = struct {
         var ahead: ?std.Thread = m.ahead;
         m.ahead = null;
         defer if (ahead) |th| th.join();
-        if (m.eh) |*eh| {
+        if (!prompt.skip_engram) if (m.eh) |*eh| {
             if (ahead != null and (eh.ahead_start != start or eh.ahead_n != n)) {
                 ahead.?.join();
                 ahead = null;
