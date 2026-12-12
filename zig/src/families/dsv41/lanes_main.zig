@@ -361,6 +361,7 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     dsv41.prompt.stage_x = &sx_a;
     dsv41.prompt.stage_pre = &spr_a;
     dsv41.prompt.hc_snap = &sn_a;
+    dsv41.prompt.emb_snap = &en_a;
     dsv41.prompt.trace = &tr_a;
     dsv41.prompt.stage_state = &ss_a;
     try m.fillBegin(0, 0);
@@ -445,6 +446,7 @@ fn mergeBench(m: *dsv41.model.Model, len: usize, w: anytype, a: std.mem.Allocato
     dsv41.prompt.stage_x = &sx_m;
     dsv41.prompt.stage_pre = &spr_m;
     dsv41.prompt.hc_snap = &sn_m;
+    dsv41.prompt.emb_snap = &en_m;
     dsv41.prompt.trace = &tr_m;
     dsv41.prompt.stage_state = &ss_m;
     try m.fillMerged(ids_a, ids_b, 0, 0, 1, base_b);
